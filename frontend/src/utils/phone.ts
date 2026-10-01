@@ -1,6 +1,7 @@
-/** Digits only */
+/** Strip formatting and convert complete Romanian international mobile numbers to 07XXXXXXXX. */
 export function normalizePhoneDigits(value: string): string {
-  return String(value ?? '').replace(/\D/g, '')
+  const digits = String(value ?? '').replace(/\D/g, '')
+  return digits.replace(/^(?:0040|40)(7\d{8})$/, '0$1')
 }
 
 /** Romanian mobile: 07 + 8 more digits = 10 total */

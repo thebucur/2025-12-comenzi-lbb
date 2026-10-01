@@ -727,12 +727,11 @@ function AdminOrderView() {
                         inputMode="numeric"
                         value={editForm.phoneNumber ?? ''}
                         onChange={(e) => {
-                          const v = e.target.value.replace(/\D/g, '').slice(0, 10)
+                          const v = normalizePhoneDigits(e.target.value).slice(0, 10)
                           setEditForm((f) => ({ ...f, phoneNumber: v }))
                         }}
                         className="input-neumorphic w-full text-secondary min-w-0"
                         placeholder="07XXXXXXXX"
-                        maxLength={10}
                       />
                       {getPhoneValidationError(editForm.phoneNumber ?? '') && (
                         <p className="mt-1 text-xs text-red-500">

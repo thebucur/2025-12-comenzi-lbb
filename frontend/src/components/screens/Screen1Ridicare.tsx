@@ -3,7 +3,7 @@ import { useOrder } from '../../context/OrderContext'
 import { getTodayString, toBucharestDateString } from '../../utils/date'
 import api from '../../services/api'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
-import { getPhoneValidationError } from '../../utils/phone'
+import { getPhoneValidationError, normalizePhoneDigits } from '../../utils/phone'
 
 const defaultLocations = ['TIMKEN', 'WINMARKT', 'AFI PLOIESTI', 'REPUBLICII', 'CARAIMAN']
 const defaultStaffNames = ['ALINA', 'DANA', 'MIRELA', 'LIVIA']
@@ -111,7 +111,7 @@ function Screen1Ridicare() {
   }
 
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value.replace(/\D/g, '').slice(0, 10)
+    const value = normalizePhoneDigits(e.target.value).slice(0, 10)
     updateOrder({ phoneNumber: value })
   }
 
@@ -312,7 +312,6 @@ function Screen1Ridicare() {
               phoneError ? 'ring-2 ring-red-400' : ''
             }`}
             placeholder="07XXXXXXXX"
-            maxLength={10}
           />
           {phoneError && <p className="mt-2 text-sm text-red-500 font-medium">{phoneError}</p>}
         </div>
