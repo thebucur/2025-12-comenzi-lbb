@@ -1,0 +1,318 @@
+import type { CozonacDispatch, CozonacOrder, Prisma } from '@prisma/client'
+import { Router, type Request, type RequestHandler } from 'express'
+import prisma from '../lib/prisma'
+import { isOrderAdmin } from '../middleware/order-edit-session'
+import { COZONAC_LAB, CozonacInputError, parseCozonacItems, type CozonacItem } from '../utils/cozonacOrders'
+import { CozonacOperationError, deriveCozonacBalance, type StockChange } from '../utils/cozonacStock'
+
+const router = Router()
+const MAX_ORDERS_PER_DISPATCH = 100
+const MAX_ORDERS_PER_HANDOVER = 1_000
+
+type Actor = { id: string; admin: boolean }
+type DispatchType = 'shipment' | 'local'
+
+function operation(handler: (req: Request, actor: Actor) => Promise<object>): RequestHandler {
+  return async (req, res, next) => {
+    res.set('Cache-Control', 'no-store')
+    if (!req.user) return res.status(401).json({ error: 'Autentifică-te din nou.' })
+    try {
+      res.json(await handler(req, { id: req.user.id, admin: isOrderAdmin(req.user) }))
+    } catch (error) {
+      if (error instanceof CozonacOperationError) return res.status(error.status).json({ error: error.message })
+      if (error instanceof CozonacInputError) return res.status(400).json({ error: error.message })
+      next(error)
+    }
+  }
+}
+
+function adminOnly(actor: Actor) {
+  if (!actor.admin) throw new CozonacOperationError(403, 'Operațiunea este disponibilă administratorului.')
+}
+
+function readIdentifier(value: unknown, label: string) {
+  if (typeof value !== 'string' || value.length > 128 || value.includes('\0') || !value.trim() || value !== value.trim()) {
+    throw new CozonacOperationError(400, `${label} este invalid.`)
+  }
+  return value
+}
+
+function readOrderIds(value: unknown, { allowEmpty = false, limit = MAX_ORDERS_PER_DISPATCH } = {}) {
+  if (allowEmpty && value === undefined) return []
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > limit) {
+    throw new CozonacOperationError(400, 'Verifică lista de comenzi selectate.')
+  }
+  const ids = value.map(id => readIdentifier(id, 'ID-ul comenzii'))
+  if (new Set(ids).size !== ids.length) throw new CozonacOperationError(400, 'Aceeași comandă este selectată de mai multe ori.')
+  return ids
+}
+
+async function transaction<T>(handler: (tx: Prisma.TransactionClient) => Promise<T>) {
+  return prisma.$transaction(async tx => {
+    // Shared with the cozonac order router so transfers and fulfillment see the same order state.
+    await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(29384617)`
+    return handler(tx)
+  }, { maxWait: 5_000, timeout: 15_000 })
+}
+
+async function locationName(tx: Prisma.TransactionClient, locationId: string) {
+  if (locationId === COZONAC_LAB.id) return COZONAC_LAB.name
+  const shop = await tx.user.findFirst({ where: { id: locationId, isDeliveryLocation: true }, select: { username: true } })
+  if (!shop) throw new CozonacOperationError(404, 'Cofetăria selectată nu a fost găsită.')
+  return shop.username
+}
+
+async function findOrders(tx: Prisma.TransactionClient, ids: string[]) {
+  const orders = await tx.cozonacOrder.findMany({ where: { id: { in: ids } }, orderBy: { number: 'asc' } })
+  if (orders.length !== ids.length) throw new CozonacOperationError(404, 'Cel puțin o comandă selectată nu a fost găsită.')
+  return orders
+}
+
+function groupedItems(lines: CozonacItem[]) {
+  const sums = new Map<string, CozonacItem>()
+  for (const line of lines) {
+    const current = sums.get(line.key)
+    if (current) current.quantity += line.quantity
+    else sums.set(line.key, { ...line })
+  }
+  return [...sums.values()]
+}
+
+async function updateBalances(tx: Prisma.TransactionClient, locationId: string, lines: CozonacItem[], change: StockChange, actor: Actor) {
+  const items = groupedItems(lines)
+  if (!items.length) return []
+  const existing = new Map((await tx.cozonacBalance.findMany({
+    where: { locationId, key: { in: items.map(item => item.key) } },
+  })).map(balance => [balance.key, balance]))
+  const changes = items.map(item => ({
+    item,
+    newBalance: deriveCozonacBalance(existing.get(item.key) ?? { quantity: 0, soldSinceSet: 0 }, change, item.quantity, item.name),
+  }))
+  const balances = []
+  for (const { item, newBalance } of changes) {
+    balances.push(await tx.cozonacBalance.upsert({
+      where: { locationId_key: { locationId, key: item.key } },
+      create: { locationId, key: item.key, name: item.name, size: item.size, ...newBalance },
+      update: newBalance,
+    }))
+  }
+  await tx.cozonacMovement.create({ data: { locationId, kind: change, actorId: actor.id, items } })
+  return balances
+}
+
+function snapshotOrder(order: CozonacOrder, items: CozonacItem[]) {
+  const { id, number, method, locationId, locationName, address, clientName, phone, pickupDay, pickupTime, notes, cakeOrderId, cakeOrderNumber } = order
+  return { id, number, method, locationId, locationName, address, clientName, phone, pickupDay, pickupTime, notes, cakeOrderId, cakeOrderNumber, items,
+    ...(method === 'pickup' && order.deliveredAt ? { replenishesFreeStock: true } : {}),
+  }
+}
+
+function sameDispatch(dispatch: CozonacDispatch, actor: Actor, locationId: string, kind: DispatchType, requestedIds: string[], freeItems: CozonacItem[]) {
+  const snapshot = dispatch.snapshot as { type: DispatchType; orders: Array<{ id: string }>; freeItems: CozonacItem[] }
+  const sameIds = JSON.stringify(snapshot.orders.map(order => order.id).sort()) === JSON.stringify([...requestedIds].sort())
+  const quantities = (items: CozonacItem[]) => JSON.stringify(items.map(item => [item.key, item.quantity] as const).sort(([first], [second]) => first.localeCompare(second)))
+  return dispatch.createdById === actor.id && dispatch.locationId === locationId && snapshot.type === kind && sameIds && quantities(snapshot.freeItems) === quantities(freeItems)
+}
+
+router.post('/prepared', operation(async (req, actor) => {
+  adminOnly(actor)
+  const ids = readOrderIds(req.body?.ids)
+  const prepared = req.body?.prepared === undefined ? true : req.body.prepared
+  if (typeof prepared !== 'boolean') throw new CozonacOperationError(400, 'Alege starea de pregătire a comenzilor.')
+  return transaction(async tx => {
+    const orders = await findOrders(tx, ids)
+    if (orders.some(order => order.sentAt)) throw new CozonacOperationError(409, 'Comenzile deja trimise nu pot schimba starea de pregătire.')
+    await tx.cozonacOrder.updateMany({
+      where: { id: { in: ids }, sentAt: null, preparedAt: prepared ? null : { not: null } },
+      data: { preparedAt: prepared ? new Date() : null },
+    })
+    return { orders: await findOrders(tx, ids) }
+  })
+}))
+
+function dispatchHandler(type: DispatchType) {
+  return operation(async (req, actor) => {
+    adminOnly(actor)
+    const locationId = readIdentifier(req.body?.locationId, 'ID-ul locației')
+    const requestId = readIdentifier(req.body?.requestId, 'ID-ul cererii')
+    const ids = readOrderIds(req.body?.ids, { allowEmpty: type === 'shipment' })
+    const freeItems = parseCozonacItems(req.body?.freeItems ?? [], { allowEmpty: true })
+    if (!ids.length && !freeItems.length) throw new CozonacOperationError(400, 'Selectează comenzi sau adaugă produse pentru stocul liber.')
+    if (type === 'local' && freeItems.length) throw new CozonacOperationError(400, 'Alege doar comenzi pentru alocarea din stocul local.')
+    if (locationId === COZONAC_LAB.id && (type === 'local' || freeItems.length > 0)) {
+      throw new CozonacOperationError(400, 'Pentru curier se pot trimite doar comenzi cu livrare.')
+    }
+    return transaction(async tx => {
+      const existing = await tx.cozonacDispatch.findUnique({ where: { requestId } })
+      if (existing) {
+        if (!sameDispatch(existing, actor, locationId, type, ids, freeItems)) {
+          throw new CozonacOperationError(409, 'Identificatorul a fost folosit pentru o altă operațiune.')
+        }
+        return existing
+      }
+
+      const destination = await locationName(tx, locationId)
+      const orders = await findOrders(tx, ids)
+      const method = locationId === COZONAC_LAB.id ? 'delivery' : 'pickup'
+      if (orders.some(order => order.locationId !== locationId || order.method !== method)) {
+        throw new CozonacOperationError(409, 'Toate comenzile selectate trebuie să aibă aceeași destinație.')
+      }
+      if (orders.some(order => order.sentAt)) throw new CozonacOperationError(409, 'Cel puțin o comandă selectată a fost deja trimisă.')
+      if (type === 'local' && orders.some(order => order.deliveredAt)) {
+        throw new CozonacOperationError(409, 'Comenzile deja predate au consumat stoc local. Selectează-le pentru expediere din laborator.')
+      }
+
+      const snapshotOrders = orders.map(order => snapshotOrder(order, parseCozonacItems(order.items)))
+      const reservedItems = snapshotOrders.flatMap(order => order.items)
+      if (type === 'shipment') {
+        await updateBalances(tx, COZONAC_LAB.id, [...reservedItems, ...freeItems], 'dispatch', actor)
+        const replenishment = snapshotOrders.filter(order => order.replenishesFreeStock).flatMap(order => order.items)
+        await updateBalances(tx, locationId, [...freeItems, ...replenishment], 'receive', actor)
+      } else {
+        await updateBalances(tx, locationId, reservedItems, 'allocate', actor)
+      }
+
+      const dispatch = await tx.cozonacDispatch.create({ data: {
+        locationId,
+        locationName: destination,
+        createdById: actor.id,
+        requestId,
+        snapshot: { orders: snapshotOrders, freeItems, type },
+      } })
+
+      const sentAt = new Date()
+      if (type === 'local') {
+        await tx.cozonacOrder.updateMany({ where: { id: { in: ids }, preparedAt: null }, data: { preparedAt: sentAt } })
+      }
+      await tx.cozonacOrder.updateMany({
+        where: { id: { in: ids } },
+        data: { sentAt, sentFrom: type === 'local' ? 'local' : 'lab', dispatchId: dispatch.id, printedAt: null },
+      })
+      return dispatch
+    })
+  })
+}
+
+router.post('/dispatch', dispatchHandler('shipment'))
+router.post('/allocate', dispatchHandler('local'))
+
+router.post('/unship', operation(async (req, actor) => {
+  adminOnly(actor)
+  const ids = readOrderIds(req.body?.ids)
+  return transaction(async tx => {
+    const orders = await findOrders(tx, ids)
+    const sentOrders = orders.filter(order => order.sentAt)
+    if (!sentOrders.length) return { orders }
+
+    const changes = new Map<StockChange, Map<string, CozonacItem[]>>()
+    const adjust = (kind: StockChange, locationId: string, items: CozonacItem[]) => {
+      const byLocation = changes.get(kind) ?? new Map<string, CozonacItem[]>()
+      const lines = byLocation.get(locationId) ?? []
+      lines.push(...items)
+      byLocation.set(locationId, lines)
+      changes.set(kind, byLocation)
+    }
+    for (const order of sentOrders) {
+      if (order.sentFrom === 'lab') {
+        const items = parseCozonacItems(order.items)
+        adjust('unship-lab-return', COZONAC_LAB.id, items)
+        // A delivered pickup remains a handover from free stock after reversal.
+        if (order.method === 'pickup' && order.deliveredAt) adjust('unship-store-debit', order.locationId, items)
+      } else if (order.sentFrom === 'local' && order.method === 'pickup') {
+        if (!order.deliveredAt) adjust('unship-local-release', order.locationId, parseCozonacItems(order.items))
+      } else {
+        throw new CozonacOperationError(409, `Originea expedierii pentru comanda #${order.number}C nu este disponibilă.`)
+      }
+    }
+
+    for (const [kind, byLocation] of changes) {
+      for (const [locationId, items] of byLocation) await updateBalances(tx, locationId, items, kind, actor)
+    }
+    const updated = await tx.cozonacOrder.updateMany({
+      where: { id: { in: sentOrders.map(order => order.id) }, sentAt: { not: null } },
+      data: { sentAt: null, sentFrom: null, dispatchId: null, printedAt: null },
+    })
+    if (updated.count !== sentOrders.length) {
+      throw new CozonacOperationError(409, 'Starea comenzilor s-a schimbat. Actualizează lista și încearcă din nou.')
+    }
+    return { orders: await findOrders(tx, ids) }
+  })
+}))
+
+async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor: Actor) {
+  const scope = actor.admin ? {} : { locationId: actor.id, method: 'pickup' }
+  const where = { ...scope, id: { in: ids } }
+  const query = { where, orderBy: { number: 'asc' } } as const
+  const orders = await tx.cozonacOrder.findMany(query)
+  if (orders.length !== ids.length) {
+    throw new CozonacOperationError(404, ids.length === 1 ? 'Comanda nu a fost găsită.' : 'Cel puțin o comandă selectată nu a fost găsită.')
+  }
+
+  const [first] = orders
+  const hour = first.pickupTime.slice(0, 2)
+  if (orders.some(order => order.locationId !== first.locationId || order.method !== first.method
+    || order.pickupDay !== first.pickupDay || order.pickupTime.slice(0, 2) !== hour)) {
+    throw new CozonacOperationError(409, 'Alege comenzi din aceeași locație, zi și oră.')
+  }
+  const pending = orders.filter(order => !order.deliveredAt)
+  if (!pending.length) return orders
+  if (first.method !== 'pickup' && pending.some(order => !order.sentAt)) {
+    throw new CozonacOperationError(409, 'Comenzile pentru curier trebuie trimise înainte de confirmarea livrării.')
+  }
+  if (first.method === 'pickup') {
+    const fromFreeStock = pending.filter(order => !order.sentAt).flatMap(order => parseCozonacItems(order.items))
+    await updateBalances(tx, first.locationId, fromFreeStock, 'handover', actor)
+  }
+
+  const updated = await tx.cozonacOrder.updateMany({
+    where: { ...scope, id: { in: pending.map(order => order.id) }, deliveredAt: null },
+    data: { deliveredAt: new Date() },
+  })
+  if (updated.count !== pending.length) {
+    throw new CozonacOperationError(409, 'Starea comenzilor s-a schimbat. Actualizează lista și încearcă din nou.')
+  }
+  return tx.cozonacOrder.findMany(query)
+}
+
+router.post('/deliver', operation(async (req, actor) => {
+  const id = readIdentifier(req.body?.id, 'ID-ul comenzii')
+  const [order] = await transaction(tx => deliverOrders(tx, [id], actor))
+  return order
+}))
+
+router.post('/deliver-batch', operation(async (req, actor) => {
+  const ids = readOrderIds(req.body?.ids, { limit: MAX_ORDERS_PER_HANDOVER })
+  return { orders: await transaction(tx => deliverOrders(tx, ids, actor)) }
+}))
+
+router.post('/stock', operation(async (req, actor) => {
+  const locationId = readIdentifier(req.body?.locationId, 'ID-ul locației')
+  const kind: unknown = req.body?.kind
+  if (kind !== 'set' && kind !== 'produce' && kind !== 'sell' && kind !== 'undo') {
+    throw new CozonacOperationError(400, 'Operațiunea de stoc este invalidă.')
+  }
+  if (kind === 'set' || kind === 'produce') adminOnly(actor)
+  if (!actor.admin && actor.id !== locationId) throw new CozonacOperationError(403, 'Poți modifica doar stocul cofetăriei tale.')
+  if ((locationId === COZONAC_LAB.id && (kind === 'sell' || kind === 'undo')) || (locationId !== COZONAC_LAB.id && kind === 'produce')) {
+    throw new CozonacOperationError(400, 'Operațiunea nu este disponibilă pentru locația selectată.')
+  }
+  const rawItems: unknown = req.body?.items
+  const items = parseCozonacItems(rawItems, { allowZero: kind === 'set' })
+  if (kind === 'set' && Array.isArray(rawItems) && items.length !== rawItems.length) {
+    throw new CozonacOperationError(400, 'Completează o singură cantitate de stoc pentru fiecare sortiment.')
+  }
+  return transaction(async tx => {
+    await locationName(tx, locationId)
+    return { balances: await updateBalances(tx, locationId, items, kind, actor) }
+  })
+}))
+
+router.get('/dispatch/:id', operation(async (req, actor) => {
+  adminOnly(actor)
+  const id = readIdentifier(req.params.id, 'ID-ul transferului')
+  const dispatch = await prisma.cozonacDispatch.findUnique({ where: { id } })
+  if (!dispatch) throw new CozonacOperationError(404, 'Raportul nu a fost găsit.')
+  return dispatch
+}))
+
+export default router

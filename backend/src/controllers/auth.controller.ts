@@ -1,6 +1,7 @@
 import { Request, Response } from 'express'
 import prisma from '../lib/prisma'
 import bcrypt from 'bcrypt'
+import { canUseLocalTestAdmin, issueOrderEditToken } from '../middleware/order-edit-session'
 
 export const login = async (req: Request, res: Response) => {
   try {
@@ -31,19 +32,27 @@ export const login = async (req: Request, res: Response) => {
 
     // Admin user must not login from main frontend (wizard) - only via admin panel
     const loginContext = req.body?.loginContext
-    if (user.username.toLowerCase() === 'admin' && loginContext !== 'admin') {
+    const isAdmin = user.username.toLowerCase() === 'admin'
+    const localAdmin = loginContext === 'admin' && canUseLocalTestAdmin(user.username)
+    if (isAdmin && loginContext !== 'admin') {
       return res.status(403).json({
         error: 'Autentificarea utilizatorului admin nu este permisă din aplicația principală.'
       })
+    }
+    if (loginContext === 'admin' && !isAdmin && !localAdmin) {
+      return res.status(403).json({ error: 'Panoul de administrare este disponibil administratorului.' })
     }
 
     // Return user info (without password) and token
     // For now, we use username as token (as per auth.middleware.ts)
     // In production, use JWT tokens
     const { password: _, ...userWithoutPassword } = user
+    const usesDefaultPassword = process.env.NODE_ENV === 'production' && password === '0000'
     res.json({
       user: userWithoutPassword,
       token: user.username, // Token is username (matches auth.middleware.ts logic)
+      adminAccess: isAdmin || localAdmin,
+      ...(usesDefaultPassword ? { orderEditing: 'default-password' } : { orderEditToken: issueOrderEditToken(user, localAdmin) }),
       _deployTest: "v2-" + new Date().toISOString(), // Test to verify deployment
     })
   } catch (error) {

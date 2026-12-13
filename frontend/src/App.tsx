@@ -6,9 +6,11 @@ import Login from './components/Login'
 import PhotoUpload from './components/PhotoUpload'
 import UserOrdersView from './components/UserOrdersView'
 import UserOrderDetails from './components/UserOrderDetails'
+import AdminOrderView from './components/admin/OrderView'
 import InventoryForm from './components/InventoryForm'
 import InventoryTST from './components/InventoryTST'
 import UserInventoryHistory from './components/UserInventoryHistory'
+import CozonacDashboard from './components/cozonaci/CozonacDashboard'
 
 function App() {
   const [, setAuthToken] = useState<string | null>(localStorage.getItem('authToken'))
@@ -39,6 +41,8 @@ function App() {
 
   const handleLogout = () => {
     localStorage.removeItem('authToken')
+    localStorage.removeItem('orderEditToken')
+    localStorage.removeItem('orderEditing')
     localStorage.removeItem('userId')
     localStorage.removeItem('globalConfig')
     setAuthToken(null)
@@ -72,6 +76,8 @@ function App() {
             path="/my-orders/:id"
             element={requireAuth(<UserOrderDetails />)}
           />
+          <Route path="/my-orders/:id/edit" element={requireAuth(<AdminOrderView ownerMode />)} />
+          <Route path="/cozonaci" element={requireAuth(<CozonacDashboard />)} />
           <Route
             path="/inventory"
             element={requireAuth(<InventoryForm />)}

@@ -6,6 +6,7 @@ export interface AuthRequest extends Request {
   user?: {
     id: string
     username: string
+    localAdmin?: boolean
   }
 }
 
@@ -17,6 +18,7 @@ declare global {
       user?: {
         id: string
         username: string
+        localAdmin?: boolean
       }
     }
   }

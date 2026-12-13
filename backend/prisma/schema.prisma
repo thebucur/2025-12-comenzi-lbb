@@ -54,8 +54,84 @@ model Order {
   
   photos                Photo[]
   uploadSessions        UploadSession[]
+  cozonacOrders         CozonacOrder[]
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
+}
+
+model CozonacOrder {
+  id              String   @id @default(uuid())
+  requestId       String   @unique
+  number          Int      @unique
+  createdById     String
+  locationId      String
+  locationName    String
+  method          String
+  address         String?
+  clientName      String
+  phone           String
+  pickupDay       String
+  pickupTime      String
+  staffName       String?
+  advance         Float?
+  notes           String?
+  cakeOrderId     String?
+  cakeOrder       Order? @relation(fields: [cakeOrderId], references: [id], onDelete: SetNull)
+  cakeOrderNumber Int?
+  protocol        Boolean  @default(false)
+  items           Json
+  preparedAt      DateTime?
+  sentAt          DateTime?
+  printedAt       DateTime?
+  sentFrom        String?
+  deliveredAt     DateTime?
+  dispatchId      String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([locationId, pickupDay, pickupTime])
+  @@index([createdById, pickupDay])
+  @@index([cakeOrderId])
+}
+
+model CozonacCounter {
+  id         String @id
+  lastNumber Int    @default(0)
+}
+
+model CozonacBalance {
+  locationId   String
+  key          String
+  name         String
+  size         String
+  quantity     Int      @default(0)
+  soldSinceSet Int      @default(0)
+  updatedAt    DateTime @updatedAt
+
+  @@id([locationId, key])
+}
+
+model CozonacMovement {
+  id         String   @id @default(uuid())
+  locationId String
+  kind       String
+  actorId    String
+  items      Json
+  createdAt  DateTime @default(now())
+
+  @@index([locationId, createdAt])
+}
+
+model CozonacDispatch {
+  id           String   @id @default(uuid())
+  requestId    String   @unique
+  locationId   String
+  locationName String
+  snapshot     Json
+  createdById  String
+  createdAt    DateTime @default(now())
+
+  @@index([locationId, createdAt])
 }
 
 model OrderCake {
@@ -68,6 +144,8 @@ model OrderCake {
   customWeight  String?
   shape         String?
   floors        String?
+  details       Json?
+  photoKey      String?  @unique
   createdAt     DateTime @default(now())
 
   @@index([orderId, position])
@@ -81,6 +159,7 @@ model Photo {
   path            String?
   isFoaieDeZahar  Boolean  @default(false)
   isOtherProducts Boolean  @default(false)
+  cakeKey         String?
   createdAt       DateTime @default(now())
 
   linkedFromUploads UploadPhoto[]

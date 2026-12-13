@@ -117,7 +117,7 @@ function InventoryView() {
   const handleDownloadPDF = async () => {
     if (!inventory) return
     try {
-      const response = await api.get(`/inventory/pdf/${inventory.id}`, {
+      const response = await api.get(`/inventory/admin/pdf/${inventory.id}`, {
         responseType: 'blob',
       })
       const blob = new Blob([response.data], { type: 'application/pdf' })
@@ -156,7 +156,7 @@ function InventoryView() {
       setShowPDFMissingPopup(false)
       
       // Download the newly generated PDF
-      const response = await api.get(`/inventory/pdf/${inventory.id}`, {
+      const response = await api.get(`/inventory/admin/pdf/${inventory.id}`, {
         responseType: 'blob',
       })
       const blob = new Blob([response.data], { type: 'application/pdf' })

@@ -1,6 +1,11 @@
 import { Request, Response } from 'express'
+import { Prisma } from '@prisma/client'
 import prisma from '../lib/prisma'
 import { normalizePhoneDigits, isValidTenDigitPhone } from '../utils/phone'
+import { getCakeDetails, InvalidCakeDetails, normalizeCakeDetails } from '../utils/cakeDetails'
+import fs from 'node:fs/promises'
+import { applyOrderPhotoEdits, readPhotoRemovals, stageOrderPhotos, type StagedOrderPhoto } from '../services/edit-order-photos'
+import { InvalidOrderPhoto } from '../services/order-photo-storage'
 
 console.log('Admin controller loaded, prisma:', prisma ? 'initialized' : 'UNDEFINED')
 
@@ -32,14 +37,34 @@ export const getOrderDetails = async (req: Request, res: Response) => {
   }
 }
 
-export const updateOrder = async (req: Request, res: Response) => {
+export const updateOrder = (req: Request, res: Response) => saveOrder(req, res, false)
+export const updateOwnOrder = (req: Request, res: Response) => saveOrder(req, res, true)
+
+async function saveOrder(req: Request, res: Response, ownerOnly: boolean) {
+  const stagedPhotos: StagedOrderPhoto[] = []
+  let photoWritesMightBeCommitted = false
   try {
     const { id } = req.params
-    const body = req.body as Record<string, unknown>
+    let body = req.body as Record<string, unknown>
+    if (req.is('multipart/form-data')) {
+      try {
+        body = JSON.parse(typeof body.changes === 'string' ? body.changes : '')
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid changes')
+      } catch {
+        return res.status(400).json({ error: 'Datele comenzii sunt invalide.' })
+      }
+    }
 
-    const order = await prisma.order.findUnique({ where: { id } })
+    const order = await prisma.order.findUnique({ where: { id }, include: { cakes: true } })
     if (!order) {
       return res.status(404).json({ error: 'Order not found' })
+    }
+    if (ownerOnly && (!req.user || order.createdByUsername !== req.user.username)) {
+      return res.status(403).json({ error: 'Poți edita doar comenzile tale.' })
+    }
+    const conflict = () => res.status(409).json({ error: 'Comanda a fost modificată între timp. Reîncarcă pagina înainte de a salva.' })
+    if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== order.updatedAt.toISOString()) {
+      return conflict()
     }
 
     const pickupDate = body.pickupDate != null ? new Date(body.pickupDate as string) : undefined
@@ -56,6 +81,7 @@ export const updateOrder = async (req: Request, res: Response) => {
       'hasPastry',
     ] as const
     for (const key of allowed) {
+      if (key === 'createdByUsername' && ownerOnly) continue
       if (body[key] === undefined) continue
       if (key === 'pickupDate' && pickupDate !== undefined) {
         updateData[key] = pickupDate
@@ -91,12 +117,15 @@ export const updateOrder = async (req: Request, res: Response) => {
     const incomingCakes = body.cakes
     const shouldReplaceCakes = Array.isArray(incomingCakes)
     type CakeRow = {
+      id?: string
       position: number
       cakeType: string | null
       weight: string | null
       customWeight: string | null
       shape: string | null
       floors: string | null
+      details?: Prisma.InputJsonValue
+      photoKey?: string
     }
     let cakeRows: CakeRow[] = []
     if (shouldReplaceCakes) {
@@ -112,47 +141,71 @@ export const updateOrder = async (req: Request, res: Response) => {
           const shape = norm(v.shape)
           const floors = norm(v.floors)
           if (!cakeType && !weight && !customWeight && !shape && !floors) return null
+          const position = typeof v.position === 'number' ? v.position : idx + 1
+          const previous = order.cakes.find(cake => typeof v.id === 'string' ? cake.id === v.id : cake.position === position)
+          const decoration = v.decoration === undefined ? undefined : normalizeCakeDetails({ decoration: v.decoration }, position, { requireCompleteDecoration: false })?.decoration
+          if (decoration && position === 1) Object.assign(updateData, decoration)
           return {
-            position: typeof v.position === 'number' ? v.position : idx + 1,
+            id: previous?.id,
+            position,
             cakeType,
             weight,
             customWeight,
             shape,
             floors,
+            details: decoration ? { ...getCakeDetails(previous?.details), decoration } : previous?.details ?? undefined,
+            photoKey: previous?.photoKey ?? undefined,
           }
         })
         .filter((c): c is CakeRow => c !== null)
+      const positions = new Set(cakeRows.map(cake => cake.position))
+      const ids = cakeRows.flatMap(cake => cake.id ? [cake.id] : [])
+      if (positions.size !== cakeRows.length || new Set(ids).size !== ids.length) {
+        return res.status(400).json({ error: 'Fiecare tort trebuie să aibă o poziție distinctă.' })
+      }
     }
 
-    await prisma.$transaction(async (tx) => {
-      if (Object.keys(updateData).length > 0) {
-        await tx.order.update({
-          where: { id },
-          data: updateData as Parameters<typeof tx.order.update>[0]['data'],
+    const removeIds = readPhotoRemovals(body.removePhotoIds)
+    const files = Array.isArray(req.files) ? req.files : []
+    await stageOrderPhotos(files, shouldReplaceCakes ? cakeRows.filter((cake): cake is CakeRow & { id: string } => Boolean(cake.id)) : order.cakes, stagedPhotos)
+
+    const updated = await prisma.$transaction(async (tx) => {
+      if (Object.keys(updateData).length > 0 || shouldReplaceCakes || stagedPhotos.length || removeIds.length) {
+        const result = await tx.order.updateMany({
+          where: { id, updatedAt: order.updatedAt },
+          data: { ...updateData, updatedAt: new Date(Math.max(Date.now(), order.updatedAt.getTime() + 1)) },
         })
+        if (!result.count) return null
       }
       if (shouldReplaceCakes) {
-        await tx.orderCake.deleteMany({ where: { orderId: id } })
-        if (cakeRows.length > 0) {
-          await tx.orderCake.createMany({
-            data: cakeRows.map((row) => ({ ...row, orderId: id })),
-          })
+        const keptIds = cakeRows.flatMap(cake => cake.id ? [cake.id] : [])
+        await tx.orderCake.deleteMany({ where: { orderId: id, id: { notIn: keptIds } } })
+        for (const { id: cakeId, ...cake } of cakeRows) {
+          if (cakeId) await tx.orderCake.update({ where: { id: cakeId }, data: cake })
+          else await tx.orderCake.create({ data: { ...cake, orderId: id } })
         }
       }
+      await applyOrderPhotoEdits(tx, id, removeIds, stagedPhotos)
+      const saved = await tx.order.findUnique({
+        where: { id },
+        include: {
+          photos: true,
+          cakes: { orderBy: { position: 'asc' } },
+          pickedUpBy: { select: { id: true, username: true } },
+        },
+      })
+      // On an uncertain commit response, leave the files available in case the transaction committed.
+      photoWritesMightBeCommitted = true
+      return saved
     })
-
-    const updated = await prisma.order.findUnique({
-      where: { id },
-      include: {
-        photos: true,
-        cakes: { orderBy: { position: 'asc' } },
-        pickedUpBy: { select: { id: true, username: true } },
-      },
-    })
+    if (!updated) return conflict()
     res.json(updated)
   } catch (error) {
+    if (error instanceof InvalidCakeDetails || error instanceof InvalidOrderPhoto) return res.status(400).json({ error: error.message })
     console.error('Error updating order:', error)
     res.status(500).json({ error: 'Failed to update order' })
+  } finally {
+    if (!photoWritesMightBeCommitted) await Promise.allSettled(stagedPhotos.map(photo => fs.rm(photo.path, { force: true })))
   }
 }
 
@@ -374,13 +427,14 @@ export const downloadFoaieDeZahar = async (req: Request, res: Response) => {
       })),
     })
 
-    // First, try to find photo with isFoaieDeZahar flag set to true
-    let foaieDeZaharPhoto = order.photos.find(photo => (photo as any).isFoaieDeZahar === true)
+    const photoId = typeof req.query.photoId === 'string' ? req.query.photoId : undefined
+    const candidates = photoId ? order.photos.filter(photo => photo.id === photoId) : order.photos
+    let foaieDeZaharPhoto = candidates.find(photo => photo.isFoaieDeZahar)
 
     // If not found, try to find by filename pattern in path or URL
     if (!foaieDeZaharPhoto) {
       console.log('No photo with isFoaieDeZahar flag found, trying filename pattern match')
-      foaieDeZaharPhoto = order.photos.find(photo => {
+      foaieDeZaharPhoto = candidates.find(photo => {
         const pathMatch = photo.path?.toLowerCase().includes('foaie-de-zahar')
         const urlMatch = photo.url?.toLowerCase().includes('foaie-de-zahar')
         return pathMatch || urlMatch

@@ -55,23 +55,18 @@ const api = axios.create({
 // Add request interceptor to include auth token and handle FormData correctly
 api.interceptors.request.use(
   (config) => {
-    // Check if this is an admin endpoint
-    // - /admin/* : admin panel routes
-    // - /inventory-products/* (except /categories/public): admin product management
-    // - /inventory/* when on admin page: InventoryView, PDF generation
-    const isAdminPage = typeof window !== 'undefined' && window.location.pathname.includes('/admin')
-    const isAdminEndpoint =
-      config.url?.startsWith('/admin') ||
-      (config.url?.startsWith('/inventory-products') && !config.url?.includes('/categories/public')) ||
-      (isAdminPage && config.url?.startsWith('/inventory'))
+    const endpoint = config.url?.split('?')[0] ?? ''
+    const isAdminPage = window.location.pathname.startsWith('/admin/')
+    const isAdminEndpoint = endpoint.startsWith('/admin/') ||
+      endpoint === '/reports' || endpoint === '/config/global' || endpoint.startsWith('/config/global/') ||
+      (endpoint === '/orders' && config.method === 'get') ||
+      (endpoint.startsWith('/inventory-products/') && endpoint !== '/inventory-products/categories/public') ||
+      endpoint.startsWith('/inventory/admin/') ||
+      (isAdminPage && endpoint.startsWith('/inventory/'))
+
+    const authToken = localStorage.getItem(isAdminEndpoint ? 'adminOrderEditToken' : 'authToken')
     
-    // Get appropriate auth token from localStorage
-    // For admin endpoints, use adminAuthToken; otherwise use regular authToken
-    const authToken = isAdminEndpoint 
-      ? localStorage.getItem('adminAuthToken')
-      : localStorage.getItem('authToken')
-    
-    if (authToken) {
+    if (authToken && !config.headers.has('Authorization')) {
       config.headers.Authorization = `Bearer ${authToken}`
     }
     
@@ -111,6 +106,38 @@ api.interceptors.response.use(
     return Promise.reject(error)
   }
 )
+
+export function storeOrderEditing(asAdmin: boolean, token?: string, status?: string) {
+  const tokenKey = asAdmin ? 'adminOrderEditToken' : 'orderEditToken'
+  const statusKey = asAdmin ? 'adminOrderEditing' : 'orderEditing'
+  if (token) localStorage.setItem(tokenKey, token)
+  else localStorage.removeItem(tokenKey)
+  if (status === 'default-password') localStorage.setItem(statusKey, status)
+  else localStorage.removeItem(statusKey)
+}
+
+export function orderEditingNotice(asAdmin = false) {
+  if (localStorage.getItem(asAdmin ? 'adminOrderEditing' : 'orderEditing') !== 'default-password') return null
+  return 'Contul folosește parola implicită. Schimbă parola și autentifică-te din nou pentru a edita comenzile.'
+}
+
+export function orderEditAuthorization(asAdmin = false) {
+  const token = localStorage.getItem(asAdmin ? 'adminOrderEditToken' : 'orderEditToken')
+  return { headers: { Authorization: `Bearer ${token ?? ''}` } }
+}
+
+export async function downloadOrderPdf(id: string, orderNumber: string, ownOrder = false) {
+  const { data } = await api.get(`/orders/${id}/${ownOrder ? 'print' : 'pdf'}`, {
+    responseType: 'blob',
+    ...(ownOrder ? orderEditAuthorization() : {}),
+  })
+  const url = URL.createObjectURL(data)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `comanda-${orderNumber}.pdf`
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
 
 export default api
 

@@ -1,12 +1,19 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
-import api from '../../services/api'
-import { resolveColorValue, normalizeColorOptions, type ColorOption } from '../../constants/colors'
+import axios from 'axios'
+import api, { downloadOrderPdf, orderEditAuthorization, orderEditingNotice } from '../../services/api'
+import { normalizeColorOptions, type ColorOption } from '../../constants/colors'
 import { getAbsoluteImageUrl } from '../../utils/imageUrl'
 import { getDateRecencyClass } from '../../utils/dateRecency'
 import { formatBucharestDate, formatBucharestTime } from '../../utils/date'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
+import type { CakeDecoration, CakeDetails } from '../../types/order.types'
+import { emptyCakeDecoration, getCakeDecoration, groupOrderPhotos } from '../../utils/cakeOrder'
+import CakeExtraDetails from '../CakeExtraDetails'
+import CakePhotoGallery from '../CakePhotoGallery'
+import OrderPhotoEditor, { type NewOrderPhoto } from '../OrderPhotoEditor'
+import OrderTimeFields from '../OrderTimeFields'
 
 const defaultCakeTypes = ['MOUSSE DE CIOCOLATĂ NEAGRĂ', 'MOUSSE DE FRUCTE', 'MOUSSE DE VANILIE', 'MOUSSE DE CAFEA', 'MOUSSE DE LĂMÂIE', 'MOUSSE DE COCO', 'MOUSSE DE MENTĂ', 'MOUSSE DE ZMEURĂ', 'MOUSSE DE CĂPȘUNI', 'MOUSSE DE ANANAS', 'MOUSSE DE MANGOSTEEN', 'MOUSSE DE PISTACHIO', 'MOUSSE DE CARAMEL', 'MOUSSE DE BANANĂ', 'MOUSSE DE CIREȘE', 'MOUSSE DE PORTOCALĂ', 'MOUSSE DE MIRABELLE', 'ALT TIP']
 const defaultWeights = ['1 KG', '1.5 KG', '2 KG', '2.5 KG', '3 KG', 'ALTĂ GREUTATE']
@@ -24,6 +31,7 @@ interface Photo {
   path: string | null
   isFoaieDeZahar: boolean
   isOtherProducts: boolean
+  cakeKey?: string | null
   createdAt: string
 }
 
@@ -78,6 +86,8 @@ interface CakeData {
   customWeight: string | null
   shape: string | null
   floors: string | null
+  details?: CakeDetails | null
+  photoKey?: string | null
 }
 
 interface OrderData {
@@ -103,18 +113,48 @@ interface OrderData {
   hasPastry: boolean
   photos: Photo[]
   createdAt: string
+  updatedAt: string
 }
 
-function AdminOrderView() {
+const emptyCake: CakeData = { cakeType: null, weight: null, customWeight: null, shape: null, floors: null }
+
+function prepareOrderForEdit(order: OrderData): Partial<OrderData> {
+  return {
+    ...order,
+    pickupDate: order.pickupDate ? new Date(order.pickupDate).toISOString().slice(0, 10) : '',
+    cakes: order.cakes.length > 0 ? order.cakes.map(cake => ({ ...cake })) : [{ ...emptyCake }],
+  }
+}
+
+function cakeFields(cakes: CakeData[]) {
+  return cakes.map((cake, index) => ({
+    id: cake.id,
+    position: cake.position ?? index + 1,
+    cakeType: cake.cakeType || null,
+    weight: cake.weight || null,
+    customWeight: cake.customWeight || null,
+    shape: cake.shape || null,
+    floors: cake.floors || null,
+    decoration: cake.details?.decoration,
+  })).filter(cake => cake.cakeType || cake.weight || cake.customWeight || cake.shape || cake.floors)
+}
+
+function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const editingNotice = orderEditingNotice(!ownerMode)
   const config = useInstallationConfig()
   const [order, setOrder] = useState<OrderData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showEditModal, setShowEditModal] = useState(false)
   const [editForm, setEditForm] = useState<Partial<OrderData>>({})
+  const [removedPhotos, setRemovedPhotos] = useState<Set<string>>(() => new Set())
+  const [newPhotos, setNewPhotos] = useState<NewOrderPhoto[]>([])
   const [saving, setSaving] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [printing, setPrinting] = useState(false)
   const [sendingEmail, setSendingEmail] = useState(false)
   const [showPrintModal, setShowPrintModal] = useState(false)
   const [printResult, setPrintResult] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
@@ -129,11 +169,22 @@ function AdminOrderView() {
 
   useEffect(() => {
     const fetchOrder = async () => {
+      if (ownerMode && editingNotice) {
+        setError(editingNotice)
+        setLoading(false)
+        return
+      }
       try {
-        const response = await api.get(`/admin/orders/${id}`)
+        const response = ownerMode
+          ? await api.get(`/orders/${id}/editable`, orderEditAuthorization())
+          : await api.get(`/admin/orders/${id}`)
         setOrder(response.data)
+        if (ownerMode) {
+          setEditForm(prepareOrderForEdit(response.data))
+          setShowEditModal(true)
+        }
       } catch (err) {
-        setError('Eroare la încărcarea comenzii')
+        setError(axios.isAxiosError(err) ? err.response?.data?.error || 'Comanda nu s-a putut încărca.' : 'Comanda nu s-a putut încărca.')
         console.error(err)
       } finally {
         setLoading(false)
@@ -143,61 +194,31 @@ function AdminOrderView() {
     if (id) {
       fetchOrder()
     }
-  }, [id])
+  }, [id, ownerMode, editingNotice])
+
+  const backPath = ownerMode ? `/my-orders/${id}` : '/dashboard'
+  const backLabel = ownerMode ? 'Înapoi la comandă' : 'Înapoi la panou'
 
   const handleDownloadPDF = async () => {
+    if (!id || !order) return
+    setPrinting(true)
     try {
-      const response = await api.get(`/orders/${id}/pdf`, {
-        responseType: 'blob',
-      })
-      const url = window.URL.createObjectURL(new Blob([response.data]))
-      const link = document.createElement('a')
-      link.href = url
-      link.setAttribute('download', `comanda-${order?.orderNumber}.pdf`)
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
+      await downloadOrderPdf(id, order.orderNumber, ownerMode)
     } catch (err) {
       console.error('Error downloading PDF:', err)
       alert('Eroare la descărcarea PDF-ului')
+    } finally {
+      setPrinting(false)
     }
   }
 
   const openEditModal = () => {
     if (!order) return
-    const pickupDateStr = order.pickupDate ? new Date(order.pickupDate).toISOString().slice(0, 10) : ''
-    setEditForm({
-      clientName: order.clientName,
-      phoneNumber: order.phoneNumber,
-      createdByUsername: order.createdByUsername ?? '',
-      deliveryMethod: order.deliveryMethod,
-      location: order.location ?? '',
-      address: order.address ?? '',
-      staffName: order.staffName,
-      pickupDate: pickupDateStr,
-      pickupTime: order.pickupTime ?? '',
-      advance: order.advance ?? undefined,
-      cakes: [
-        (() => {
-          const c = order.cakes?.[0]
-          return {
-            position: 1,
-            cakeType: c?.cakeType ?? '',
-            weight: c?.weight ?? '',
-            customWeight: c?.customWeight ?? '',
-            shape: c?.shape ?? '',
-            floors: c?.floors ?? '',
-          }
-        })(),
-      ],
-      otherProducts: order.otherProducts ?? '',
-      coating: order.coating ?? '',
-      colors: order.colors ?? [],
-      decorType: order.decorType ?? '',
-      decorDetails: order.decorDetails ?? '',
-      observations: order.observations ?? '',
-      hasPastry: Boolean(order.hasPastry),
-    })
+    setSaved(false)
+    setEditError(null)
+    setEditForm(prepareOrderForEdit(order))
+    setRemovedPhotos(new Set())
+    setNewPhotos([])
     setShowEditModal(true)
   }
 
@@ -228,27 +249,26 @@ function AdminOrderView() {
   const handleSaveEdit = async () => {
     if (!id || !order) return
     const phoneDigits = normalizePhoneDigits(String(editForm.phoneNumber ?? ''))
-    if (!isCompletePhoneNumber(phoneDigits)) {
-      setPrintResult({
-        type: 'error',
-        message: getPhoneValidationError(phoneDigits) || 'Număr de telefon invalid',
-      })
+    if (phoneDigits && !isCompletePhoneNumber(phoneDigits)) {
+      setEditError(getPhoneValidationError(phoneDigits) || 'Număr de telefon invalid.')
       return
     }
+    if (!editForm.clientName?.trim() || !editForm.staffName?.trim() || !editForm.pickupDate) {
+      setEditError('Completează numele clientului, persoana care preia comanda și data.')
+      return
+    }
+    if (newPhotos.length > 12) {
+      setEditError('Poți adăuga cel mult 12 imagini la o salvare.')
+      return
+    }
+    setEditError(null)
     setSaving(true)
     try {
-      const cakes = (editForm.cakes ?? [])
-        .map((c, idx) => ({
-          position: idx + 1,
-          cakeType: c.cakeType || null,
-          weight: c.weight || null,
-          customWeight: c.customWeight || null,
-          shape: c.shape || null,
-          floors: c.floors || null,
-        }))
-        .filter((c) => c.cakeType || c.weight || c.customWeight || c.shape || c.floors)
+      const cakes = cakeFields(editForm.cakes ?? [])
+      const cakesChanged = JSON.stringify(cakes) !== JSON.stringify(cakeFields(order.cakes))
 
       const payload = {
+        expectedUpdatedAt: order.updatedAt,
         clientName: editForm.clientName,
         deliveryMethod: editForm.deliveryMethod,
         staffName: editForm.staffName,
@@ -256,35 +276,42 @@ function AdminOrderView() {
         phoneNumber: phoneDigits,
         pickupDate: editForm.pickupDate ? new Date(editForm.pickupDate as string).toISOString() : order.pickupDate,
         advance: editForm.advance != null ? Number(editForm.advance) : null,
-        createdByUsername: editForm.createdByUsername || null,
+        ...(!ownerMode ? { createdByUsername: editForm.createdByUsername || null } : {}),
         location: editForm.location || null,
         address: editForm.address || null,
         pickupTime: editForm.pickupTime || null,
-        cakes,
+        ...(cakesChanged ? { cakes } : {}),
         otherProducts: editForm.otherProducts || null,
-        coating: editForm.coating || null,
-        decorType: editForm.decorType || null,
-        decorDetails: editForm.decorDetails || null,
-        observations: editForm.observations || null,
         hasPastry: Boolean(editForm.hasPastry),
-        colors: Array.isArray(editForm.colors) ? editForm.colors : (typeof editForm.colors === 'string' ? (editForm.colors as string).split(',').map((c) => c.trim()).filter(Boolean) : []),
+        ...(removedPhotos.size ? { removePhotoIds: [...removedPhotos] } : {}),
       }
-      const { data } = await api.put(`/admin/orders/${id}`, payload)
+      let request: typeof payload | FormData = payload
+      if (newPhotos.length) {
+        const formData = new FormData()
+        formData.append('changes', JSON.stringify(payload))
+        newPhotos.forEach(({ field, file }) => formData.append(field, file, file.name))
+        request = formData
+      }
+      const { data } = await api.put(`${ownerMode ? '/orders' : '/admin/orders'}/${id}`, request, orderEditAuthorization(!ownerMode))
       setOrder(data)
+      setRemovedPhotos(new Set())
+      setNewPhotos([])
       setShowEditModal(false)
-    } catch (err: any) {
+      setSaved(true)
+    } catch (err) {
       console.error(err)
-      alert(err.response?.data?.error || err.response?.data?.message || 'Eroare la salvarea comenzii')
+      setEditError(axios.isAxiosError(err) ? err.response?.data?.message || err.response?.data?.error || 'Comanda nu s-a putut salva.' : 'Comanda nu s-a putut salva.')
     } finally {
       setSaving(false)
     }
   }
 
-  const handleDownloadFoaieDeZahar = async () => {
+  const handleDownloadFoaieDeZahar = async (photoId: string) => {
     if (!id || !order) return
     try {
       const response = await api.get(`/admin/orders/${id}/foaie-de-zahar`, {
         responseType: 'blob',
+        params: { photoId },
       })
       
       // Check if response is actually a blob or an error JSON
@@ -368,10 +395,10 @@ function AdminOrderView() {
           <div className="text-6xl mb-4">⚠️</div>
           <p className="text-2xl font-bold text-red-500">{error || 'Comanda nu a fost găsită'}</p>
           <button
-            onClick={() => navigate('/dashboard')}
+            onClick={() => navigate(backPath)}
             className="mt-6 btn-neumorphic px-6 py-3 rounded-2xl font-bold text-secondary hover:scale-105 transition-all"
           >
-            ← Înapoi la panou
+            {backLabel}
           </button>
         </div>
       </div>
@@ -381,9 +408,25 @@ function AdminOrderView() {
   const createdDateClass = getDateRecencyClass(order.createdAt)
   const pickupDateClass = getDateRecencyClass(order.pickupDate)
 
-  const cakePhotos = order.photos.filter((p) => !p.isFoaieDeZahar && !p.isOtherProducts)
-  const otherProductPhotos = order.photos.filter((p) => !p.isFoaieDeZahar && p.isOtherProducts)
-  const foaieDeZaharPhotos = order.photos.filter((p) => p.isFoaieDeZahar)
+  const { byCake, otherProducts: otherProductPhotos, unassigned } = groupOrderPhotos(order.cakes, order.photos)
+  const photoEditorProps = {
+    removed: removedPhotos,
+    staged: newPhotos,
+    disabled: saving,
+    toggleRemoval: (photoId: string) => setRemovedPhotos(current => {
+      const next = new Set(current)
+      if (next.has(photoId)) next.delete(photoId)
+      else next.add(photoId)
+      return next
+    }),
+    add: (field: string, files: File[]) => {
+      const additions = files.map(file => ({ id: crypto.randomUUID(), field, file }))
+      setNewPhotos(current => [...current, ...additions])
+    },
+    discard: (photoId: string) => setNewPhotos(current => current.filter(photo => photo.id !== photoId)),
+  }
+  const cakePhotos = unassigned.filter(photo => !photo.isFoaieDeZahar)
+  const foaieDeZaharPhotos = unassigned.filter(photo => photo.isFoaieDeZahar)
   const hasAnyPhotos = cakePhotos.length > 0 || otherProductPhotos.length > 0 || foaieDeZaharPhotos.length > 0
 
   return (
@@ -394,30 +437,34 @@ function AdminOrderView() {
       <div className="container mx-auto px-4 py-8 relative z-10">
         <div className="mb-8 flex flex-wrap items-center gap-3">
           <button
-            onClick={() => navigate('/dashboard')}
+            onClick={() => navigate(backPath)}
             className="btn-neumorphic px-6 py-3 rounded-2xl font-bold text-secondary hover:scale-105 transition-all inline-flex items-center gap-2"
           >
-            ← Înapoi la panou
+            {backLabel}
           </button>
           <button
             onClick={openEditModal}
-            className="btn-active px-6 py-3 rounded-2xl font-bold hover:scale-105 transition-all inline-flex items-center gap-2"
+            disabled={Boolean(editingNotice)}
+            className="btn-active px-6 py-3 rounded-2xl font-bold hover:scale-105 transition-all inline-flex items-center gap-2 disabled:opacity-50"
           >
             ✏️ Editează
           </button>
           <button
             onClick={handleDownloadPDF}
-            className="btn-active px-6 py-3 rounded-2xl font-bold hover:scale-105 transition-all inline-flex items-center gap-2"
+            disabled={printing}
+            className="btn-active px-6 py-3 rounded-2xl font-bold disabled:opacity-50"
           >
-            📥 Descarcă PDF
+            {printing ? 'Se pregătește PDF-ul…' : ownerMode ? 'Retipărește comanda' : 'Descarcă PDF'}
           </button>
-          <button
+          {!ownerMode && <button
             onClick={handlePrintClick}
             className="bg-green-500/20 border-2 border-green-500/50 px-6 py-3 rounded-2xl font-bold text-green-700 hover:scale-105 transition-all inline-flex items-center gap-2"
           >
             🖨️ Print
-          </button>
+          </button>}
         </div>
+        {editingNotice && <p role="status" className="mb-6 rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
+        {saved && <p role="status" className="mb-6 font-semibold text-green-800">Comanda a fost salvată.</p>}
 
         <div className="text-center mb-12">
           <div className="inline-flex items-center justify-center w-24 h-24 rounded-full bg-gradient-to-r from-accent-purple to-accent-pink shadow-glow-purple mb-6 animate-float">
@@ -499,12 +546,8 @@ function AdminOrderView() {
                 </div>
               ) : (
                 (order.cakes ?? []).map((cake, idx) => (
-                  <div key={cake.id ?? idx} className="space-y-3">
-                    {(order.cakes ?? []).length > 1 && (
-                      <p className={`text-sm font-bold text-secondary/80${idx > 0 ? ' pt-2 border-t border-primary/20' : ''}`}>
-                        Tort {idx + 1}
-                      </p>
-                    )}
+                  <section key={cake.id ?? idx} aria-labelledby={`admin-cake-${idx}`} className="space-y-3 rounded-2xl border border-secondary/15 p-4">
+                    <h3 id={`admin-cake-${idx}`} className="font-bold text-secondary">Tort {idx + 1}</h3>
                     {cake.cakeType && (
                       <div className="bg-primary/50 p-4 rounded-2xl">
                         <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
@@ -533,7 +576,9 @@ function AdminOrderView() {
                         </p>
                       </div>
                     )}
-                  </div>
+                    <CakeExtraDetails details={{ ...cake.details, decoration: getCakeDecoration(cake, idx, order) }} />
+                    <CakePhotoGallery cakeNumber={idx + 1} photos={byCake[idx]} onDownloadSugarSheet={ownerMode ? undefined : handleDownloadFoaieDeZahar} />
+                  </section>
                 ))
               )}
               {order.otherProducts && (
@@ -550,59 +595,12 @@ function AdminOrderView() {
             </div>
           </div>
 
-          {/* Decor Details */}
-          <div className="card-neumorphic space-y-4 lg:col-span-2">
-            <h2 className="text-3xl font-bold text-gradient mb-6">🎨 Detalii decor</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-primary/50 p-4 rounded-2xl">
-                <p className="text-sm text-secondary/60 mb-1">Îmbrăcat în</p>
-                <p className="font-bold text-secondary text-lg">{order.coating}</p>
-              </div>
-              {order.colors.length > 0 && (
-                <div className="bg-primary/50 p-4 rounded-2xl">
-                  <p className="text-sm text-secondary/60 mb-3">Culori selectate</p>
-                  <div className="flex gap-3 flex-wrap">
-                    {order.colors.map((color, idx) => (
-                      <div
-                        key={idx}
-                        className="px-3 py-2 rounded-xl shadow-neumorphic bg-white/70 flex items-center gap-2"
-                        title={color}
-                      >
-                        <span
-                          className="w-4 h-4 rounded-full border border-secondary/20 shadow-sm"
-                          style={{ backgroundColor: resolveColorValue(color) }}
-                        />
-                        <span className="text-sm font-semibold text-secondary">{color}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="bg-primary/50 p-4 rounded-2xl">
-                <p className="text-sm text-secondary/60 mb-1">Tip decor</p>
-                <p className="font-bold text-secondary text-lg">{order.decorType}</p>
-              </div>
-              {order.decorDetails && (
-                <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
-                  <p className="text-sm text-secondary/60 mb-2">Detalii decor</p>
-                  <p className="font-bold text-secondary text-lg">{order.decorDetails}</p>
-                </div>
-              )}
-              {order.observations && (
-                <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
-                  <p className="text-sm text-secondary/60 mb-2">Observații</p>
-                  <p className="font-bold text-secondary text-lg">{order.observations}</p>
-                </div>
-              )}
-            </div>
-          </div>
-
           {/* Photos */}
           {hasAnyPhotos && (
             <div className="card-neumorphic space-y-8 lg:col-span-2">
               {cakePhotos.length > 0 && (
                 <div>
-                  <h2 className="text-3xl font-bold text-gradient mb-6">🎂 Poze tort ({cakePhotos.length})</h2>
+                  <h2 className="text-3xl font-bold text-gradient mb-6">📸 Poze fără tort asociat ({cakePhotos.length})</h2>
                   <PhotoGrid photos={cakePhotos} altPrefix="Poza tort" />
                 </div>
               )}
@@ -614,19 +612,22 @@ function AdminOrderView() {
               )}
               {foaieDeZaharPhotos.length > 0 && (
                 <div>
-                  <h2 className="text-3xl font-bold text-gradient mb-6">📄 Poza foaie de zahar</h2>
+                  <h2 className="text-3xl font-bold text-gradient mb-6">📄 Foi de zahăr fără tort asociat</h2>
                   <PhotoGrid photos={foaieDeZaharPhotos} altPrefix="Foaie de zahar" objectFit="contain" />
-                  <div className="mt-6 flex justify-center">
+                  {!ownerMode && <div className="mt-6 flex flex-wrap justify-center gap-3">
+                    {foaieDeZaharPhotos.map((photo, index) => (
                     <button
-                      onClick={handleDownloadFoaieDeZahar}
+                      key={photo.id}
+                      onClick={() => handleDownloadFoaieDeZahar(photo.id)}
                       className="bg-yellow-500/20 border-2 border-yellow-500/50 px-8 py-4 rounded-2xl font-bold text-lg hover:scale-105 transition-all duration-300 inline-flex items-center gap-3 text-yellow-600"
                     >
                       <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
                       </svg>
-                      Descarcă foaie de zahar
+                      Descarcă foaia de zahăr {foaieDeZaharPhotos.length > 1 ? index + 1 : ''}
                     </button>
-                  </div>
+                    ))}
+                  </div>}
                 </div>
               )}
             </div>
@@ -704,16 +705,17 @@ function AdminOrderView() {
 
         {/* Edit order modal - aligned with site modals, no horizontal scroll */}
         {showEditModal && (
-          <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto overflow-x-hidden">
+          <div role="dialog" aria-modal="true" aria-labelledby="edit-order-heading" className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto overflow-x-hidden">
             <div className="glass-card w-full max-w-lg my-8 p-8 overflow-hidden flex flex-col max-h-[90vh]">
-              <h3 className="text-2xl font-bold text-gradient mb-6 shrink-0">Editează comanda</h3>
+              <h3 id="edit-order-heading" className="text-2xl font-bold text-gradient mb-6 shrink-0">Editează comanda</h3>
               <div className="space-y-6 overflow-y-auto overflow-x-hidden min-w-0 pr-1">
                 <div>
                   <h4 className="text-lg font-bold text-secondary mb-3">📦 Detalii comandă</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
                     <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Client *</label>
+                      <label htmlFor="edit-order-client" className="block text-sm font-medium text-secondary/80 mb-1">Client *</label>
                       <input
+                        id="edit-order-client"
                         type="text"
                         value={editForm.clientName ?? ''}
                         onChange={(e) => setEditForm((f) => ({ ...f, clientName: e.target.value }))}
@@ -721,7 +723,7 @@ function AdminOrderView() {
                       />
                     </div>
                     <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Telefon *</label>
+                      <label className="block text-sm font-medium text-secondary/80 mb-1">Telefon</label>
                       <input
                         type="text"
                         inputMode="numeric"
@@ -739,7 +741,7 @@ function AdminOrderView() {
                         </p>
                       )}
                     </div>
-                    <div className="min-w-0">
+                    {!ownerMode && <div className="min-w-0">
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Locație preluare</label>
                       <input
                         type="text"
@@ -747,7 +749,7 @@ function AdminOrderView() {
                         onChange={(e) => setEditForm((f) => ({ ...f, createdByUsername: e.target.value }))}
                         className="input-neumorphic w-full text-secondary min-w-0"
                       />
-                    </div>
+                    </div>}
                     <div className="min-w-0">
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Livrare *</label>
                       <select
@@ -767,7 +769,7 @@ function AdminOrderView() {
                           value={editForm.location ?? ''}
                           onChange={(e) => setEditForm((f) => ({ ...f, location: e.target.value }))}
                           className="input-neumorphic w-full text-secondary min-w-0"
-                          placeholder="ex: TIMKEN, WINMARKT"
+                          placeholder="ex: CENTRU"
                         />
                       </div>
                     )}
@@ -800,16 +802,8 @@ function AdminOrderView() {
                         className="input-neumorphic w-full text-secondary min-w-0"
                       />
                     </div>
-                    <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Ora (opțional)</label>
-                      <input
-                        type="text"
-                        value={editForm.pickupTime ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, pickupTime: e.target.value }))}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                        placeholder="ex: 14:00"
-                      />
-                    </div>
+                    <OrderTimeFields label="Ora" value={editForm.pickupTime ?? ''}
+                      onChange={pickupTime => setEditForm(current => ({ ...current, pickupTime }))} />
                     <div className="min-w-0">
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Avans (RON)</label>
                       <input
@@ -825,21 +819,18 @@ function AdminOrderView() {
                 <div>
                   <h4 className="text-lg font-bold text-secondary mb-3">🎂 Detalii tort</h4>
                   <div className="space-y-4 min-w-0">
-                    {(() => {
-                      const cake = (editForm.cakes ?? [])[0] ?? {
-                        cakeType: '',
-                        weight: '',
-                        customWeight: '',
-                        shape: '',
-                        floors: '',
-                      }
+                    {(editForm.cakes ?? []).map((cake, index) => {
+                      const decoration = getCakeDecoration(cake, index, order) ?? emptyCakeDecoration
                       const patchCake = (patch: Partial<typeof cake>) =>
                         setEditForm((f) => ({
                           ...f,
-                          cakes: [{ ...(f.cakes?.[0] ?? cake), ...patch }],
+                          cakes: (f.cakes ?? []).map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item),
                         }))
+                      const patchDecoration = (patch: Partial<CakeDecoration>) =>
+                        patchCake({ details: { ...cake.details, decoration: { ...decoration, ...patch } } })
                       return (
-                        <div className="border border-primary/30 rounded-2xl p-3 sm:p-4 space-y-3">
+                        <fieldset key={cake.id ?? index} className="border border-primary/30 rounded-2xl p-3 sm:p-4 space-y-3 min-w-0">
+                          <legend className="px-2 text-sm font-bold text-secondary">Tort {index + 1}</legend>
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
                             <div className="min-w-0">
                               <label className="block text-sm font-medium text-secondary/80 mb-1">Tip tort</label>
@@ -849,6 +840,7 @@ function AdminOrderView() {
                                 className="input-neumorphic w-full text-secondary min-w-0"
                               >
                                 <option value="">— Selectează —</option>
+                                {cake.cakeType && !cakeTypes.includes(cake.cakeType) && <option value={cake.cakeType}>{cake.cakeType}</option>}
                                 {cakeTypes.map((opt) => (
                                   <option key={opt} value={opt}>{opt}</option>
                                 ))}
@@ -904,9 +896,54 @@ function AdminOrderView() {
                               </select>
                             </div>
                           </div>
-                        </div>
+                          {(cake.id || cake.cakeType) && <>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-primary/30 pt-3">
+                              {([
+                                { key: 'coating', label: 'Îmbrăcat în', options: coatings },
+                                { key: 'decorType', label: 'Tip decor', options: decorTypes },
+                              ] as const).map(({ key, label, options }) => (
+                                <label key={key} className="block min-w-0 text-sm font-medium text-secondary/80">
+                                  {label}
+                                  <select value={decoration[key] ?? ''} onChange={(e) => patchDecoration({ [key]: e.target.value || null })}
+                                    className="input-neumorphic w-full text-secondary">
+                                    <option value="">— Selectează —</option>
+                                    {decoration[key] && !options.includes(decoration[key]) && <option value={decoration[key]}>{decoration[key]}</option>}
+                                    {options.map(option => <option key={option} value={option}>{option}</option>)}
+                                  </select>
+                                </label>
+                              ))}
+                              {[0, 1].map(colorIndex => (
+                                <label key={colorIndex} className="block min-w-0 text-sm font-medium text-secondary/80">
+                                  Culoare {colorIndex + 1}
+                                  <select value={decoration.colors[colorIndex] ?? ''} onChange={(e) => {
+                                    const colors = [...decoration.colors]
+                                    colors[colorIndex] = e.target.value
+                                    patchDecoration({ colors: colors.filter(Boolean) })
+                                  }} className="input-neumorphic w-full text-secondary">
+                                    <option value="">— Selectează —</option>
+                                    {decoration.colors[colorIndex] && !colorOptions.some(option => option.name === decoration.colors[colorIndex]) && (
+                                      <option value={decoration.colors[colorIndex]}>{decoration.colors[colorIndex]}</option>
+                                    )}
+                                    {colorOptions.map(option => <option key={option.name} value={option.name}>{option.name}</option>)}
+                                  </select>
+                                </label>
+                              ))}
+                              {([
+                                { key: 'decorDetails', label: 'Detalii decor' },
+                                { key: 'observations', label: 'Observații' },
+                              ] as const).map(({ key, label }) => (
+                                <label key={key} className="block min-w-0 text-sm font-medium text-secondary/80 sm:col-span-2">
+                                  {label}
+                                  <textarea rows={2} className="input-neumorphic w-full text-secondary" value={decoration[key] ?? ''}
+                                    onChange={(e) => patchDecoration({ [key]: e.target.value })} />
+                                </label>
+                              ))}
+                            </div>
+                            {cake.id && <OrderPhotoEditor {...photoEditorProps} photos={byCake[index] ?? []} field={`cake:${cake.id}`} />}
+                          </>}
+                        </fieldset>
                       )
-                    })()}
+                    })}
 
                     <div className="min-w-0">
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Alte produse</label>
@@ -917,6 +954,9 @@ function AdminOrderView() {
                         rows={2}
                       />
                     </div>
+
+                    <OrderPhotoEditor {...photoEditorProps} photos={otherProductPhotos} field="other" modelLimit={2} />
+                    {unassigned.length > 0 && <OrderPhotoEditor {...photoEditorProps} photos={unassigned} />}
 
                     <label className="flex items-start gap-3 cursor-pointer select-none">
                       <input
@@ -934,92 +974,8 @@ function AdminOrderView() {
                     </label>
                   </div>
                 </div>
-                <div>
-                  <h4 className="text-lg font-bold text-secondary mb-3">🎨 Detalii decor</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
-                    <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Îmbrăcăminte</label>
-                      <select
-                        value={editForm.coating ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, coating: e.target.value || undefined }))}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                      >
-                        <option value="">— Selectează —</option>
-                        {coatings.map((opt) => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Culoare 1</label>
-                      <select
-                        value={Array.isArray(editForm.colors) ? (editForm.colors[0] ?? '') : ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const current = Array.isArray(editForm.colors) ? editForm.colors : []
-                          const next = v ? [v, current[1]].filter(Boolean) : (current[1] ? [current[1]] : [])
-                          setEditForm((f) => ({ ...f, colors: next }))
-                        }}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                      >
-                        <option value="">— Selectează —</option>
-                        {colorOptions.map((opt) => (
-                          <option key={opt.name} value={opt.name}>{opt.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Culoare 2</label>
-                      <select
-                        value={Array.isArray(editForm.colors) ? (editForm.colors[1] ?? '') : ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const current = Array.isArray(editForm.colors) ? editForm.colors : []
-                          const next = v ? [current[0], v].filter(Boolean) : (current[0] ? [current[0]] : [])
-                          setEditForm((f) => ({ ...f, colors: next }))
-                        }}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                      >
-                        <option value="">— Selectează —</option>
-                        {colorOptions.map((opt) => (
-                          <option key={opt.name} value={opt.name}>{opt.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="min-w-0 sm:col-span-2">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Tip decor</label>
-                      <select
-                        value={editForm.decorType ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, decorType: e.target.value || undefined }))}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                      >
-                        <option value="">— Selectează —</option>
-                        {decorTypes.map((opt) => (
-                          <option key={opt} value={opt}>{opt}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="sm:col-span-2 min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Detalii decor</label>
-                      <textarea
-                        value={editForm.decorDetails ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, decorDetails: e.target.value }))}
-                        className="input-neumorphic w-full text-secondary min-h-[80px] min-w-0"
-                        rows={2}
-                      />
-                    </div>
-                    <div className="sm:col-span-2 min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Observații</label>
-                      <textarea
-                        value={editForm.observations ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, observations: e.target.value }))}
-                        className="input-neumorphic w-full text-secondary min-h-[80px] min-w-0"
-                        rows={2}
-                      />
-                    </div>
-                  </div>
-                </div>
               </div>
+              {editError && <p role="alert" className="mt-4 shrink-0 text-sm text-red-700">{editError}</p>}
               <div className="flex gap-4 mt-6 shrink-0">
                 <button
                   onClick={handleSaveEdit}
@@ -1029,7 +985,7 @@ function AdminOrderView() {
                   {saving ? 'Se salvează...' : '✓ Salvează'}
                 </button>
                 <button
-                  onClick={() => setShowEditModal(false)}
+                  onClick={() => ownerMode ? navigate(backPath) : setShowEditModal(false)}
                   disabled={saving}
                   className="btn-neumorphic px-6 py-4 rounded-2xl font-bold text-secondary hover:scale-105 transition-all disabled:opacity-50"
                 >

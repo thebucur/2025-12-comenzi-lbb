@@ -1,8 +1,9 @@
 import { useEffect, useState, useRef, Fragment } from 'react'
-import { useNavigate } from 'react-router-dom'
-import api from '../services/api'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import api, { orderEditingNotice } from '../services/api'
 import { getDateRecencyClass } from '../utils/dateRecency'
 import { formatBucharestDate } from '../utils/date'
+import CozonacOrderHistory from './cozonaci/CozonacOrderHistory'
 
 // Helper component for date group checkbox with indeterminate state
 function DateGroupCheckbox({ 
@@ -63,10 +64,12 @@ interface Order {
 
 function UserOrdersView() {
   const navigate = useNavigate()
+  const { hash } = useLocation()
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set())
   const username = localStorage.getItem('authToken') || 'Utilizator'
+  const editingNotice = orderEditingNotice()
 
   useEffect(() => {
     fetchOrders()
@@ -160,6 +163,7 @@ function UserOrdersView() {
       <div className="absolute bottom-20 left-20 w-80 h-80 bg-accent-pink/10 rounded-full blur-3xl animate-float" style={{ animationDelay: '2s' }}></div>
       
       <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-8 relative z-10">
+        {editingNotice && <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-6 sm:mb-12 gap-4">
           <div>
             <h1 className="text-3xl sm:text-5xl font-bold text-gradient">Comenzi {username}</h1>
@@ -173,13 +177,16 @@ function UserOrdersView() {
           </button>
         </div>
 
-        {/* Orders List */}
-        <div className="card-neumorphic overflow-hidden">
+        <CozonacOrderHistory expanded={hash === '#istoric-cozonaci'} />
+        <details className="card-neumorphic space-y-3 overflow-hidden p-4 sm:p-6">
+          <summary className="min-h-11 cursor-pointer rounded py-2 text-xl font-bold text-secondary focus-visible:outline focus-visible:outline-purple-700">
+            <h2 className="inline">Torturi și alte produse</h2>
+          </summary>
           {orders.length === 0 ? (
             <div className="text-center py-16">
               <div className="text-6xl mb-4">📭</div>
-              <p className="text-2xl font-bold text-secondary/50">Nu există comenzi</p>
-              <p className="text-secondary/60 mt-2">Comenzile sunt vizibile până la data livrării + 1 zi</p>
+              <p className="text-2xl font-bold text-secondary/70">Nu există comenzi active în această categorie</p>
+              <p className="text-secondary/80 mt-2">Lista afișează comenzile cu predare de ieri încoace. Comenzile mai vechi rămân salvate în baza de date.</p>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -191,7 +198,9 @@ function UserOrdersView() {
                     <th className="px-3 py-3 text-left font-bold text-secondary text-xs sm:text-sm">Data comenzii</th>
                     <th className="px-3 py-3 text-left font-bold text-secondary text-xs sm:text-sm">Data livrării</th>
                     <th className="px-3 py-3 text-left font-bold text-secondary text-xs sm:text-sm">Preluat de</th>
-                    <th className="px-3 py-3 text-left font-bold text-secondary text-xs sm:text-sm" style={{ width: '5%' }}></th>
+                    <th scope="col" className="px-3 py-3 text-left font-bold text-secondary text-xs sm:text-sm">
+                      <span className="sr-only">Acțiuni</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-primary/25 border-y border-primary/30">
@@ -245,7 +254,15 @@ function UserOrdersView() {
                             <td className={`px-3 py-3 text-secondary text-xs sm:text-sm ${createdDateClass}`}>{createdDate}</td>
                             <td className={`px-3 py-3 text-secondary text-xs sm:text-sm ${deliveryDateClass}`}>{deliveryDate}</td>
                             <td className="px-3 py-3 text-secondary text-xs sm:text-sm">{order.staffName || '-'}</td>
-                            <td className="px-3 py-3"></td>
+                            <td className="px-3 py-2">
+                              {!editingNotice && <Link
+                                to={`/my-orders/${order.id}/edit`}
+                                onClick={(event) => event.stopPropagation()}
+                                className="btn-neumorphic inline-flex min-h-9 items-center rounded-xl px-3 text-xs font-semibold text-secondary sm:text-sm"
+                              >
+                                Editează
+                              </Link>}
+                            </td>
                           </tr>
                         )
                       })}
@@ -256,7 +273,7 @@ function UserOrdersView() {
               </table>
             </div>
           )}
-        </div>
+        </details>
       </div>
     </div>
   )

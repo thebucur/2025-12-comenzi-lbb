@@ -41,7 +41,8 @@ function Screen2Sortiment() {
   const [searchParams] = useSearchParams()
   const tabParam = searchParams.get('tab')
 
-  const cake = order.cakes[0]
+  const [activeCakeId, setActiveCakeId] = useState(searchParams.get('cake') ?? order.cakes[0]?.id)
+  const cake = order.cakes.find(item => item.id === activeCakeId) ?? order.cakes[0]
   const [activeTab, setActiveTab] = useState<number>(
     () => (tabParam === 'alte-produse' ? OTHER_TAB : CAKE_TAB),
   )
@@ -75,8 +76,14 @@ function Screen2Sortiment() {
   const floors = (config?.sortiment?.floors as Floors[]) || defaultFloors
 
   const updateCake = (patch: Partial<OrderCake>) => {
-    const next = order.cakes.map((c, i) => (i === 0 ? { ...c, ...patch } : c))
+    const next = order.cakes.map(item => item.id === cake?.id ? { ...item, ...patch } : item)
     updateOrder({ cakes: next })
+  }
+
+  const removeActiveCake = () => {
+    const remaining = order.cakes.filter(item => item.id !== cake?.id)
+    updateOrder({ cakes: remaining })
+    setActiveCakeId(remaining[0]?.id)
   }
 
   const w = cake?.weight
@@ -145,6 +152,28 @@ function Screen2Sortiment() {
         <div className="p-4 sm:p-6 md:p-8 space-y-8">
           {activeTab === CAKE_TAB && cake && (
             <div className="card-neumorphic space-y-6">
+              {order.cakes.length > 1 && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-2" role="group" aria-label="Torturile comenzii">
+                    {order.cakes.map((item, index) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={item.id === cake.id}
+                        onClick={() => setActiveCakeId(item.id)}
+                        className={`rounded-xl px-4 py-2 text-sm font-semibold ${item.id === cake.id ? 'btn-active' : 'btn-neumorphic text-secondary'}`}
+                      >
+                        Tort {index + 1}
+                      </button>
+                    ))}
+                  </div>
+                  {cake.id !== order.cakes[0]?.id && (
+                    <button type="button" onClick={removeActiveCake} className="px-3 py-2 text-sm font-semibold text-red-700">
+                      Elimină tortul selectat
+                    </button>
+                  )}
+                </div>
+              )}
               <div>
                 <h3 className="text-xl font-bold text-secondary mb-6">🎂 Tipuri de torturi</h3>
                 <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
@@ -152,6 +181,7 @@ function Screen2Sortiment() {
                     <button
                       key={type}
                       type="button"
+                      aria-pressed={cake.cakeType === type}
                       onClick={() => setCakeType(type)}
                       className={`p-4 rounded-2xl font-semibold transition-all duration-300 text-sm ${
                         type === 'MOUSSE DE CIOCOLATĂ NEAGRĂ' ? 'md:col-span-2' : ''
@@ -164,6 +194,7 @@ function Screen2Sortiment() {
                 <div className="mt-4">
                   <button
                     type="button"
+                    aria-pressed={cake.cakeType === ALT_CAKE_TYPE}
                     onClick={() => setCakeType(ALT_CAKE_TYPE)}
                     className={`w-full p-4 rounded-2xl font-semibold transition-all duration-300 text-sm ${
                       cake.cakeType === ALT_CAKE_TYPE ? 'btn-active scale-105' : 'btn-neumorphic hover:scale-102'
@@ -191,6 +222,7 @@ function Screen2Sortiment() {
                     <button
                       key={weight}
                       type="button"
+                      aria-pressed={w === weight}
                       onClick={() => setWeight(weight)}
                       className={`px-8 py-4 rounded-full font-bold transition-all duration-300 ${
                         w === weight ? 'btn-active scale-105' : 'btn-neumorphic hover:scale-102'

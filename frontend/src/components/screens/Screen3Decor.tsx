@@ -1,11 +1,14 @@
 import { useState, useRef, useEffect, type ChangeEvent } from 'react'
 import { useOrder } from '../../context/OrderContext'
-import { Coating } from '../../types/order.types'
+import PhotoPasteTarget from '../PhotoPasteTarget'
+import { Coating, Order, OrderCake } from '../../types/order.types'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { ColorOption, normalizeColorOptions, resolveColorValue } from '../../constants/colors'
 import { getLocalNetworkUrl, getLocalNetworkIP } from '../../utils/network'
 import api from '../../services/api'
 import axios from 'axios'
+import { displayCakeType, emptyCakeDecoration } from '../../utils/cakeOrder'
+import { getAbsoluteImageUrl as getAbsoluteUrl } from '../../utils/imageUrl'
 
 // Default values (fallback if config not available)
 const defaultCoatings: Coating[] = ['GLAZURĂ', 'FRIȘCĂ', 'CREMĂ', 'NAKED', 'DOAR CAPAC']
@@ -14,8 +17,19 @@ const defaultDecorTypes = ['SIMPLU', 'MEDIU', 'COMPLEX', 'PREMIUM']
 // Type for upload modal
 type UploadModalType = 'photos' | 'foaieDeZahar' | null
 
-function Screen3Decor() {
+function Screen3Decor({ cake }: { cake?: OrderCake }) {
   const { order, updateOrder } = useOrder()
+  const cakeNumber = cake ? order.cakes.findIndex(item => item.id === cake.id) + 1 : null
+  const decoration = cake ? cake.details?.decoration ?? emptyCakeDecoration : order
+  const updateDecoration = (patch: Partial<Pick<Order, 'coating' | 'colors' | 'decorType' | 'decorDetails' | 'observations'>>) => {
+    if (!cake) {
+      updateOrder(patch)
+      return
+    }
+    updateOrder(current => ({ cakes: current.cakes.map(item => item.id === cake.id
+      ? { ...item, details: { ...item.details, decoration: { ...(item.details?.decoration ?? emptyCakeDecoration), ...patch } } }
+      : item) }))
+  }
   const config = useInstallationConfig()
   const [showQRCode, setShowQRCode] = useState(false)
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('')
@@ -28,256 +42,63 @@ function Screen3Decor() {
   const [isGeneratingQR, setIsGeneratingQR] = useState(false)
   const recognitionRef = useRef<SpeechRecognition | null>(null)
   const currentTextareaRef = useRef<'decorDetails' | 'observations' | null>(null)
-  const photoPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const foaieDeZaharInputRef = useRef<HTMLInputElement | null>(null)
-  // Track deleted photos to prevent polling from re-adding them
-  const deletedPhotosRef = useRef<Set<string>>(new Set())
-  // Track deleted foaie de zahar to prevent polling from re-adding it
-  const deletedFoaieDeZaharRef = useRef<Set<string>>(new Set())
+  const activeCake = cake ?? order.cakes[0]
+  const sessionId = activeCake.id
+  const photos = activeCake.photos ?? []
+  const sugarPhoto = activeCake.foaieDeZaharPhoto ?? null
+  const removed = useRef(new Set<string>())
+  const photoNumber = order.cakes.findIndex(item => item.id === sessionId) + 1
 
-  // Helper function to convert relative URL to absolute
-  const getAbsoluteUrl = (relativeUrl: string): string => {
-    if (relativeUrl.startsWith('http://') || relativeUrl.startsWith('https://')) {
-      return relativeUrl
-    }
-    
-    let backendURL: string
-    if (import.meta.env.DEV) {
-      const currentHostname = window.location.hostname
-      if (currentHostname && currentHostname !== 'localhost' && currentHostname !== '127.0.0.1') {
-        backendURL = `http://${currentHostname}:5000`
-      } else {
-        const localIP = getLocalNetworkIP()
-        if (localIP) {
-          backendURL = `http://${localIP}:5000`
-        } else {
-          const envURL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-          backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-        }
-      }
-    } else {
-      const envURL = import.meta.env.VITE_API_URL || window.location.origin
-      backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-    }
-    
-    const url = relativeUrl.startsWith('/') ? relativeUrl : `/${relativeUrl}`
-    return `${backendURL}${url}`
+  const patchCakePhotos = (patch: (current: OrderCake) => Partial<OrderCake>) => {
+    updateOrder(current => ({ cakes: current.cakes.map(item => item.id === sessionId ? { ...item, ...patch(item) } : item) }))
   }
 
-  // Helper function to normalize URLs for comparison (extract just the path part)
-  const normalizeUrlForComparison = (url: string): string => {
-    try {
-      // Extract the path part after /uploads/ to compare consistently
-      const urlObj = new URL(url, window.location.origin)
-      return urlObj.pathname
-    } catch {
-      // Fallback: extract filename from URL
-      const match = url.match(/\/uploads\/([^/?]+)/)
-      return match ? match[1] : url
-    }
-  }
-
-  // Poll for photos and foaie de zahar by session ID
-  const startPhotoPolling = (sessionId: string) => {
-    // Clear any existing interval
-    if (photoPollIntervalRef.current) {
-      clearInterval(photoPollIntervalRef.current)
-    }
-
-    // Poll every 2 seconds for new photos and foaie de zahar
-    photoPollIntervalRef.current = setInterval(async () => {
+  useEffect(() => {
+    let stopped = false
+    let pending = false
+    async function sync() {
+      if (pending) return
+      pending = true
       try {
-        const response = await api.get(`/upload/${sessionId}/photos`)
-        const photos = response.data.photos || []
-        const foaieDeZahar = response.data.foaieDeZahar || null
-        
-        // Handle regular photos
-        if (photos.length > 0) {
-          // Convert relative URLs to absolute URLs
-          const absolutePhotoUrls = photos.map((photo: { url: string }) => getAbsoluteUrl(photo.url))
-          
-          // Normalize deleted photos set for comparison
-          const deletedPhotoPaths = new Set(
-            Array.from(deletedPhotosRef.current).map(normalizeUrlForComparison)
-          )
-          
-          // Filter out deleted photos by comparing normalized paths
-          const filteredPhotoUrls = absolutePhotoUrls.filter((url: string) => {
-            const normalizedPath = normalizeUrlForComparison(url)
-            return !deletedPhotoPaths.has(normalizedPath)
-          })
-          
-          // Update order with new photos (merge with existing, but respect deleted photos)
-          const existingPhotos = order.photos || []
-          
-          // Normalize existing photos for comparison
-          const existingPhotoPaths = new Set(existingPhotos.map(normalizeUrlForComparison))
-          
-          // Find truly new photos (not in existing and not deleted)
-          const newPhotos = filteredPhotoUrls.filter((url: string) => {
-            const normalizedPath = normalizeUrlForComparison(url)
-            return !existingPhotoPaths.has(normalizedPath)
-          })
-          
-          if (newPhotos.length > 0) {
-            console.log(`📸 Found ${newPhotos.length} new photos for session ${sessionId}`)
-            updateOrder({
-              photos: [...existingPhotos, ...newPhotos]
-            })
-          } else {
-            // Sync with backend - remove photos that were deleted locally or no longer exist in backend
-            const filteredPhotoPaths = new Set(filteredPhotoUrls.map(normalizeUrlForComparison))
-            const photosToKeep = existingPhotos.filter((url: string) => {
-              const normalizedPath = normalizeUrlForComparison(url)
-              // Keep photo if it exists in backend AND is not deleted
-              return filteredPhotoPaths.has(normalizedPath) && !deletedPhotoPaths.has(normalizedPath)
-            })
-            if (photosToKeep.length !== existingPhotos.length) {
-              console.log(`🔄 Syncing photos: removed ${existingPhotos.length - photosToKeep.length} deleted photos`)
-              updateOrder({ photos: photosToKeep })
-            }
-          }
-        }
-        
-        // Handle foaie de zahar
-        if (foaieDeZahar && foaieDeZahar.url) {
-          const absoluteFoaieDeZaharUrl = getAbsoluteUrl(foaieDeZahar.url)
-          const normalizedFoaieDeZaharPath = normalizeUrlForComparison(absoluteFoaieDeZaharUrl)
-          
-          // Check if this foaie de zahar was deleted
-          const normalizedDeletedPaths = new Set(
-            Array.from(deletedFoaieDeZaharRef.current).map(normalizeUrlForComparison)
-          )
-          
-          const isDeleted = normalizedDeletedPaths.has(normalizedFoaieDeZaharPath)
-          
-          console.log(`📄 Polling found foaie de zahar for session ${sessionId}:`, {
-            relativeUrl: foaieDeZahar.url,
-            absoluteUrl: absoluteFoaieDeZaharUrl,
-            normalizedPath: normalizedFoaieDeZaharPath,
-            currentFoaieDeZahar: order.foaieDeZaharPhoto,
-            isDifferent: order.foaieDeZaharPhoto !== absoluteFoaieDeZaharUrl,
-            isDeleted,
-          })
-          
-          // Only update if it's different from current AND not deleted
-          if (!isDeleted && order.foaieDeZaharPhoto !== absoluteFoaieDeZaharUrl) {
-            console.log(`📄 Updating foaie de zahar in order context`)
-            updateOrder({
-              foaieDeZaharPhoto: absoluteFoaieDeZaharUrl
-            })
-          } else if (isDeleted && order.foaieDeZaharPhoto) {
-            // If it was deleted but still in state, remove it
-            console.log(`📄 Removing deleted foaie de zahar from state`)
-            updateOrder({
-              foaieDeZaharPhoto: null
-            })
-          }
-        } else {
-          // If backend has no foaie de zahar but we have one in state, check if it was deleted
-          // If not deleted, keep it (might be a temporary backend issue)
-          if (order.foaieDeZaharPhoto) {
-            const normalizedCurrentPath = normalizeUrlForComparison(order.foaieDeZaharPhoto)
-            const normalizedDeletedPaths = new Set(
-              Array.from(deletedFoaieDeZaharRef.current).map(normalizeUrlForComparison)
-            )
-            if (normalizedDeletedPaths.has(normalizedCurrentPath)) {
-              // It was deleted, remove it from state
-              console.log(`📄 Removing deleted foaie de zahar (not in backend)`)
-              updateOrder({
-                foaieDeZaharPhoto: null
-              })
-            }
-          }
-          
-          // Debug: log when foaie de zahar is not found
-          console.log(`📄 No foaie de zahar found in polling response for session ${sessionId}`, {
-            responseData: response.data,
-            foaieDeZahar: response.data?.foaieDeZahar,
-          })
-        }
+        const { data } = await api.get<{ photos: Array<{ url: string }>; foaieDeZahar: { url: string } | null }>(`/upload/${sessionId}/photos`)
+        if (stopped) return
+        updateOrder(current => ({ cakes: current.cakes.map(item => {
+          if (item.id !== sessionId) return item
+          const photos = data.photos.map(photo => photo.url).filter(url => !removed.current.has(url))
+          const sugar = data.foaieDeZahar?.url ?? null
+          return { ...item, photos, foaieDeZaharPhoto: sugar && !removed.current.has(sugar) ? sugar : null }
+        }) }))
       } catch (error) {
-        // Silently fail - session might not exist yet or no photos uploaded
-        console.debug('No photos found or error fetching:', error)
+        console.debug('Cake photos could not be refreshed:', error)
+      } finally {
+        pending = false
       }
-    }, 2000)
+    }
+    void sync()
+    const timer = window.setInterval(sync, 2000)
+    return () => { stopped = true; window.clearInterval(timer) }
+  }, [sessionId, updateOrder])
+
+  const removePhoto = async (url: string, isSugar = false) => {
+    removed.current.add(url)
+    try {
+      await api.delete(`/upload/${sessionId}/photo`, { data: { url } })
+      patchCakePhotos(current => isSugar ? { foaieDeZaharPhoto: null } : { photos: current.photos?.filter(photo => photo !== url) })
+    } catch (error) {
+      removed.current.delete(url)
+      console.error('Error removing cake photo:', error)
+      alert('Poza nu a putut fi eliminată. Încearcă din nou.')
+    }
   }
-
-  // Start polling automatically if sessionId exists in localStorage
-  useEffect(() => {
-    const checkAndStartPolling = () => {
-      const existingSessionId = localStorage.getItem('currentUploadSession')
-      if (existingSessionId) {
-        console.log(`Starting/restarting polling for session: ${existingSessionId}`)
-        startPhotoPolling(existingSessionId)
-      } else {
-        // Stop polling if session ID was removed
-        if (photoPollIntervalRef.current) {
-          clearInterval(photoPollIntervalRef.current)
-          photoPollIntervalRef.current = null
-          console.log('Stopped photo polling - session ID cleared')
-        }
-      }
-    }
-    
-    // Start polling on mount if session exists
-    checkAndStartPolling()
-    
-    // Listen for storage changes (when PhotoUpload syncs sessionId in another tab)
-    const handleStorageChange = () => {
-      checkAndStartPolling()
-    }
-    
-    // Listen for custom event (when PhotoUpload syncs sessionId in same tab)
-    const handleUploadSessionChanged = (event: CustomEvent) => {
-      console.log(`Upload session changed event received: ${event.detail.sessionId}`)
-      checkAndStartPolling()
-    }
-    
-    // Listen for session cleared event (when order is reset)
-    const handleUploadSessionCleared = () => {
-      console.log('Upload session cleared event received - stopping polling')
-      if (photoPollIntervalRef.current) {
-        clearInterval(photoPollIntervalRef.current)
-        photoPollIntervalRef.current = null
-      }
-      // Clear deleted photos refs
-      deletedPhotosRef.current.clear()
-      deletedFoaieDeZaharRef.current.clear()
-    }
-    
-    window.addEventListener('storage', handleStorageChange)
-    window.addEventListener('uploadSessionChanged', handleUploadSessionChanged as EventListener)
-    window.addEventListener('uploadSessionCleared', handleUploadSessionCleared)
-    
-    return () => {
-      window.removeEventListener('storage', handleStorageChange)
-      window.removeEventListener('uploadSessionChanged', handleUploadSessionChanged as EventListener)
-      window.removeEventListener('uploadSessionCleared', handleUploadSessionCleared)
-      // Cleanup polling on unmount
-      if (photoPollIntervalRef.current) {
-        clearInterval(photoPollIntervalRef.current)
-      }
-    }
-  }, []) // Run once on mount
-
-  // Cleanup polling on unmount
-  useEffect(() => {
-    return () => {
-      if (photoPollIntervalRef.current) {
-        clearInterval(photoPollIntervalRef.current)
-      }
-    }
-  }, [])
-
   // Use config values or fallback to defaults
   const coatings = (config?.decor?.coatings as Coating[]) || defaultCoatings
   const colors = normalizeColorOptions(config?.decor?.colors as Array<string | ColorOption>)
   const decorTypes = config?.decor?.decorTypes || defaultDecorTypes
 
   const isColorSelected = (color: ColorOption) => {
-    return order.colors.some(
+    return decoration.colors.some(
       (selected) =>
         selected.toLowerCase() === color.name.toLowerCase() ||
         selected.toLowerCase() === color.value.toLowerCase()
@@ -288,34 +109,21 @@ function Screen3Decor() {
     const colorKey = color.name || color.value
 
     if (isColorSelected(color)) {
-      updateOrder({
-        colors: order.colors.filter(
+      updateDecoration({
+        colors: decoration.colors.filter(
           (selected) =>
             selected.toLowerCase() !== colorKey.toLowerCase() &&
             selected.toLowerCase() !== color.value.toLowerCase()
         ),
       })
-    } else if (order.colors.length < 2) {
-      updateOrder({ colors: [...order.colors, colorKey] })
+    } else if (decoration.colors.length < 2) {
+      updateDecoration({ colors: [...decoration.colors, colorKey] })
     }
   }
 
   const generateQRCode = async (type: 'photos' | 'foaieDeZahar' = 'photos') => {
     setIsGeneratingQR(true)
     try {
-      // Use the same session ID for both photos and foaie de zahar
-      // This ensures all uploads are linked to the same session
-      let sessionId = localStorage.getItem('currentUploadSession')
-      
-      if (!sessionId) {
-        // Generate a new session ID if none exists
-        sessionId = `session-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-        localStorage.setItem('currentUploadSession', sessionId)
-        console.log(`Created new upload session: ${sessionId}`)
-      } else {
-        console.log(`Using existing upload session: ${sessionId}`)
-      }
-      
       // Use local network URL instead of localhost for mobile access
       let baseUrl = getLocalNetworkUrl();
       
@@ -329,9 +137,7 @@ function Screen3Decor() {
       baseUrl = baseUrl.replace(/\/$/, '')
       
       // Use query parameter to indicate upload type (frontend route is /upload/:sessionId)
-      const uploadUrl = type === 'foaieDeZahar' 
-        ? `${baseUrl}/upload/${sessionId}?type=foaie-de-zahar`
-        : `${baseUrl}/upload/${sessionId}`;
+      const uploadUrl = `${baseUrl}/upload/${sessionId}?cake=${photoNumber}${type === 'foaieDeZahar' ? '&type=foaie-de-zahar' : ''}`
       
       console.log(`Generating QR code for ${type}:`, {
         sessionId,
@@ -379,10 +185,6 @@ function Screen3Decor() {
       setShowQRCode(true)
       setUploadModalType(null) // Close the upload type modal
       
-      // Start polling for new photos and foaie de zahar
-      // Make sure polling is started with the correct session ID
-      console.log(`Starting photo polling for session: ${sessionId}`)
-      startPhotoPolling(sessionId)
     } catch (error) {
       console.error('Error generating QR code:', error)
       const msg = error instanceof Error ? error.message : String(error)
@@ -392,32 +194,25 @@ function Screen3Decor() {
     }
   }
 
-  const ensureUploadSession = () => {
-    let sessionId = localStorage.getItem('currentUploadSession')
-    if (!sessionId) {
-      sessionId = `session-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-      localStorage.setItem('currentUploadSession', sessionId)
-      startPhotoPolling(sessionId)
-    }
-    return sessionId
-  }
-
   const handleLocalUploadClick = () => {
-    ensureUploadSession()
     setUploadModalType(null) // Close the modal
     fileInputRef.current?.click()
   }
 
   const handleLocalFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
-    const files = event.target.files
-    if (!files || files.length === 0) return
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    await uploadLocalPhotos(files)
+  }
 
-    const sessionId = ensureUploadSession()
+  const uploadLocalPhotos = async (files: File[]) => {
+    const remainingSlots = 3 - photos.length
+    if (!files.length || isLocalUploading || remainingSlots <= 0) return
     setIsLocalUploading(true)
 
     try {
       const formData = new FormData()
-      for (const file of Array.from(files)) {
+      for (const file of files.slice(0, remainingSlots)) {
         formData.append('photos', file, file.name)
       }
 
@@ -425,25 +220,17 @@ function Screen3Decor() {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
 
-      const responsePhotos: Array<{ url: string }> = response.data?.photos || []
-      const urlsFromResponse = responsePhotos.length > 0
-        ? responsePhotos.map((p) => getAbsoluteUrl(p.url))
-        : response.data?.url
-          ? [getAbsoluteUrl(response.data.url)]
-          : []
-
-      const unique = urlsFromResponse.filter((url) => !order.photos.includes(url))
-      if (unique.length > 0) {
-        updateOrder({ photos: [...order.photos, ...unique] })
-      }
+      const uploaded: Array<{ url: string }> = response.data?.photos ?? [{ url: response.data?.url }]
+      patchCakePhotos(current => ({ photos: Array.from(new Set([...(current.photos ?? []), ...uploaded.map(photo => photo.url).filter(Boolean)])) }))
+    } catch (error) {
+      console.error('Error uploading photos:', error)
+      alert('Pozele nu s-au încărcat. Verifică imaginea și încearcă din nou.')
     } finally {
       setIsLocalUploading(false)
-      event.target.value = ''
     }
   }
 
   const handleFoaieDeZaharClick = () => {
-    ensureUploadSession()
     setUploadModalType(null) // Close the modal
     foaieDeZaharInputRef.current?.click()
   }
@@ -454,7 +241,6 @@ function Screen3Decor() {
 
     // Only allow single file
     const file = files[0]
-    const sessionId = ensureUploadSession()
     setIsFoaieDeZaharUploading(true)
 
     try {
@@ -472,8 +258,7 @@ function Screen3Decor() {
       })
 
       if (response.data?.url) {
-        const absoluteUrl = getAbsoluteUrl(response.data.url)
-        updateOrder({ foaieDeZaharPhoto: absoluteUrl })
+        patchCakePhotos(() => ({ foaieDeZaharPhoto: response.data.url }))
         alert('Foaia de zahar a fost încărcată cu succes!')
       } else {
         alert('Eroare: Nu s-a primit URL pentru fotografie')
@@ -522,9 +307,9 @@ function Screen3Decor() {
     recognition.onresult = (event: SpeechRecognitionEvent) => {
       const transcript = event.results[0][0].transcript
       if (type === 'decorDetails') {
-        updateOrder({ decorDetails: order.decorDetails + ' ' + transcript })
+        updateDecoration({ decorDetails: (decoration.decorDetails ?? '') + ' ' + transcript })
       } else {
-        updateOrder({ observations: order.observations + ' ' + transcript })
+        updateDecoration({ observations: (decoration.observations ?? '') + ' ' + transcript })
       }
       setIsRecording(null)
       currentTextareaRef.current = null
@@ -554,7 +339,7 @@ function Screen3Decor() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      <h2 className="text-4xl font-bold text-center text-gradient mb-12">Decor</h2>
+      <h2 className="text-4xl font-bold text-center text-gradient mb-12">{cake ? `Decor · Tort ${cakeNumber} · ${displayCakeType(cake)}` : 'Decor'}</h2>
 
       {/* Coating Grid */}
       <div className="card-neumorphic">
@@ -563,9 +348,9 @@ function Screen3Decor() {
           {coatings.map((coating) => (
             <button
               key={coating}
-              onClick={() => updateOrder({ coating })}
+              onClick={() => updateDecoration({ coating })}
               className={`p-6 rounded-2xl font-bold transition-all duration-300 ${
-                order.coating === coating
+                decoration.coating === coating
                   ? 'btn-active scale-105'
                   : 'btn-neumorphic hover:scale-102'
               }`}
@@ -580,16 +365,16 @@ function Screen3Decor() {
       <div className="card-neumorphic">
         <div className="flex items-center justify-between mb-6">
           <h3 className="text-xl font-bold text-secondary">🎨 Culoare</h3>
-          {order.colors.length > 0 && (
+          {decoration.colors.length > 0 && (
             <span className="text-sm font-semibold text-accent-purple">
-              {order.colors.length}/2 selectate
+              {decoration.colors.length}/2 selectate
             </span>
           )}
         </div>
         <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
           {colors.map((color) => {
             const isSelected = isColorSelected(color)
-            const isDisabled = !isSelected && order.colors.length >= 2
+            const isDisabled = !isSelected && decoration.colors.length >= 2
             return (
               <button
                 key={`${color.name}-${color.value}`}
@@ -612,7 +397,7 @@ function Screen3Decor() {
                   />
                 </div>
                 {isSelected && (
-                  <p className="mt-2 text-xs font-semibold text-secondary/70">Selectat ({order.colors.length}/2)</p>
+                  <p className="mt-2 text-xs font-semibold text-secondary/70">Selectat ({decoration.colors.length}/2)</p>
                 )}
               </button>
             )
@@ -627,9 +412,9 @@ function Screen3Decor() {
           {decorTypes.map((type) => (
             <button
               key={type}
-              onClick={() => updateOrder({ decorType: type })}
+              onClick={() => updateDecoration({ decorType: type })}
               className={`p-6 rounded-2xl font-bold transition-all duration-300 ${
-                order.decorType === type
+                decoration.decorType === type
                   ? 'btn-active scale-105'
                   : 'btn-neumorphic hover:scale-102'
               }`}
@@ -646,8 +431,8 @@ function Screen3Decor() {
           <label className="block mb-4 text-xl font-bold text-secondary">📝 Detalii decor</label>
           <div className="relative">
             <textarea
-              value={order.decorDetails}
-              onChange={(e) => updateOrder({ decorDetails: e.target.value })}
+              value={decoration.decorDetails ?? ''}
+              onChange={(e) => updateDecoration({ decorDetails: e.target.value })}
               className="input-neumorphic w-full text-secondary placeholder:text-secondary/40 min-h-[150px] pr-16"
               rows={6}
               placeholder="Descrieți decorațiunile dorite (text, figurine, flori, etc.)..."
@@ -670,8 +455,8 @@ function Screen3Decor() {
           <label className="block mb-4 text-xl font-bold text-secondary">💬 Observații</label>
           <div className="relative">
             <textarea
-              value={order.observations}
-              onChange={(e) => updateOrder({ observations: e.target.value })}
+              value={decoration.observations ?? ''}
+              onChange={(e) => updateDecoration({ observations: e.target.value })}
               className="input-neumorphic w-full text-secondary placeholder:text-secondary/40 min-h-[150px] pr-16"
               rows={6}
               placeholder="Notați orice alte observații importante..."
@@ -693,7 +478,7 @@ function Screen3Decor() {
 
       {/* Photo Upload Section */}
       <div className="card-neumorphic">
-        <h3 className="text-xl font-bold text-secondary mb-6">📸 Poze model</h3>
+        <h3 className="text-xl font-bold text-secondary mb-6">📸 Poze model · Tort {photoNumber}</h3>
         
         {/* Hidden file inputs */}
         <input
@@ -716,25 +501,25 @@ function Screen3Decor() {
         <div className="flex flex-col sm:flex-row gap-4">
           <button
             onClick={() => setUploadModalType('photos')}
-            disabled={order.photos.length >= 3 || isLocalUploading}
+            disabled={photos.length >= 3 || isLocalUploading}
             className={`flex-1 px-8 py-6 rounded-2xl font-bold text-xl hover:scale-105 transition-all duration-300 ${
-              order.photos.length >= 3 
+              photos.length >= 3
                 ? 'bg-gray-300 text-gray-500 cursor-not-allowed' 
                 : 'btn-active'
             }`}
           >
-            {isLocalUploading ? 'Se încarcă...' : `📸 ÎNCARCĂ POZE (${order.photos.length}/3)`}
+            {isLocalUploading ? 'Se încarcă...' : `📸 ÎNCARCĂ POZE (${photos.length}/3)`}
           </button>
           <button
             onClick={() => setUploadModalType('foaieDeZahar')}
-            disabled={!!order.foaieDeZaharPhoto || isFoaieDeZaharUploading}
+            disabled={!!sugarPhoto || isFoaieDeZaharUploading}
             className={`flex-1 px-8 py-6 rounded-2xl font-bold text-xl hover:scale-105 transition-all duration-300 ${
-              order.foaieDeZaharPhoto 
+              sugarPhoto
                 ? 'bg-green-100 text-green-700 border-2 border-green-500' 
                 : 'bg-yellow-500/20 border-2 border-yellow-500/50 text-secondary'
             }`}
           >
-            {isFoaieDeZaharUploading ? 'Se încarcă...' : order.foaieDeZaharPhoto ? '✅ FOAIE DE ZAHAR ÎNCĂRCATĂ' : '📄 ÎNCARCĂ FOAIE DE ZAHAR'}
+            {isFoaieDeZaharUploading ? 'Se încarcă...' : sugarPhoto ? '✅ FOAIE DE ZAHAR ÎNCĂRCATĂ' : '📄 ÎNCARCĂ FOAIE DE ZAHAR'}
           </button>
         </div>
 
@@ -747,7 +532,7 @@ function Screen3Decor() {
               </h3>
               <p className="text-center text-secondary/70 mb-6">
                 {uploadModalType === 'photos' 
-                  ? `Alege metoda de încărcare (max 3 poze, ${3 - order.photos.length} disponibile)`
+                  ? `Alege metoda de încărcare (max 3 poze, ${3 - photos.length} disponibile)`
                   : 'Alege metoda de încărcare (1 imagine, neccomprimată)'
                 }
               </p>
@@ -777,6 +562,9 @@ function Screen3Decor() {
                   💻 LOCAL
                   <span className="text-sm font-normal opacity-80">(Din device)</span>
                 </button>
+                {uploadModalType === 'photos' && (
+                  <PhotoPasteTarget disabled={photos.length >= 3 || isLocalUploading} upload={uploadLocalPhotos} />
+                )}
               </div>
               
               <button
@@ -789,28 +577,18 @@ function Screen3Decor() {
           </div>
         )}
 
-        {order.foaieDeZaharPhoto && (
+        {sugarPhoto && (
           <div className="mt-4 p-4 bg-yellow-500/20 border-2 border-yellow-500/50 rounded-2xl">
             <p className="text-sm font-bold text-secondary mb-2">✅ Foaie de zahar încărcată</p>
             <div className="relative inline-block">
               <img
-                src={order.foaieDeZaharPhoto}
+                src={getAbsoluteUrl(sugarPhoto)}
                 alt="Foaie de zahar"
                 className="w-32 h-32 object-cover rounded-lg border-2 border-yellow-500/50"
               />
               <button
-                onClick={() => {
-                  const foaieDeZaharToDelete = order.foaieDeZaharPhoto
-                  // Mark foaie de zahar as deleted to prevent polling from re-adding it
-                  if (foaieDeZaharToDelete) {
-                    deletedFoaieDeZaharRef.current.add(foaieDeZaharToDelete)
-                    console.log(`🗑️ Deleted foaie de zahar: ${foaieDeZaharToDelete}`, {
-                      normalized: normalizeUrlForComparison(foaieDeZaharToDelete),
-                      deletedSetSize: deletedFoaieDeZaharRef.current.size
-                    })
-                  }
-                  updateOrder({ foaieDeZaharPhoto: null })
-                }}
+                aria-label="Elimină foaia de zahăr"
+                onClick={() => void removePhoto(sugarPhoto, true)}
                 className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-8 h-8 flex items-center justify-center font-bold shadow-lg hover:scale-110 transition-all"
               >
                 ✕
@@ -882,11 +660,11 @@ function Screen3Decor() {
           </div>
         )}
 
-        {order.photos.length > 0 && (
+        {photos.length > 0 && (
           <div className="mt-8">
-            <h4 className="text-lg font-bold text-secondary mb-4">Poze încărcate ({order.photos.length})</h4>
+            <h4 className="text-lg font-bold text-secondary mb-4">Poze încărcate ({photos.length})</h4>
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-              {order.photos.map((photo, index) => (
+              {photos.map((photo, index) => (
                 <div key={index} className="relative group">
                   <div className="shadow-neumorphic rounded-2xl overflow-hidden">
                     <img
@@ -902,20 +680,8 @@ function Screen3Decor() {
                     />
                   </div>
                   <button
-                    onClick={() => {
-                      const photoToDelete = order.photos[index]
-                      // Mark photo as deleted to prevent polling from re-adding it
-                      if (photoToDelete) {
-                        // Store both the original URL and normalized path for reliable comparison
-                        deletedPhotosRef.current.add(photoToDelete)
-                        console.log(`🗑️ Deleted photo: ${photoToDelete}`, {
-                          normalized: normalizeUrlForComparison(photoToDelete),
-                          deletedSetSize: deletedPhotosRef.current.size
-                        })
-                      }
-                      const newPhotos = order.photos.filter((_, i) => i !== index)
-                      updateOrder({ photos: newPhotos })
-                    }}
+                    aria-label={`Elimină poza ${index + 1}`}
+                    onClick={() => void removePhoto(photo)}
                     className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-10 h-10 flex items-center justify-center font-bold shadow-lg hover:scale-110 transition-all duration-300 opacity-0 group-hover:opacity-100"
                   >
                     ✕

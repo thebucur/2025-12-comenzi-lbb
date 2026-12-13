@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react'
+import axios from 'axios'
 import { useParams, useNavigate } from 'react-router-dom'
-import api from '../services/api'
-import { resolveColorValue } from '../constants/colors'
+import api, { downloadOrderPdf, orderEditingNotice } from '../services/api'
 import { getAbsoluteImageUrl } from '../utils/imageUrl'
 import { getDateRecencyClass } from '../utils/dateRecency'
 import { formatBucharestDate, formatBucharestTime } from '../utils/date'
 import { formatPhoneDisplay } from '../utils/phone'
+import { getCakeDecoration, groupOrderPhotos } from '../utils/cakeOrder'
+import type { CakeDetails } from '../types/order.types'
+import CakeExtraDetails from './CakeExtraDetails'
+import CakePhotoGallery from './CakePhotoGallery'
 
 // Use centralized function
 const getAbsoluteUrl = getAbsoluteImageUrl
@@ -15,6 +19,8 @@ interface Photo {
   url: string
   path: string | null
   isFoaieDeZahar: boolean
+  isOtherProducts?: boolean
+  cakeKey?: string | null
   createdAt: string
 }
 
@@ -41,6 +47,16 @@ interface OrderData {
   cake2CustomWeight?: string | null
   cake2Shape?: string | null
   cake2Floors?: string | null
+  cakes?: Array<{
+    id?: string
+    cakeType?: string | null
+    weight?: string | null
+    customWeight?: string | null
+    shape?: string | null
+    floors?: string | null
+    details?: CakeDetails | null
+    photoKey?: string | null
+  }>
   otherProducts: string | null
   coating: string
   colors: string[]
@@ -57,6 +73,8 @@ function UserOrderDetails() {
   const [order, setOrder] = useState<OrderData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [printError, setPrintError] = useState<string | null>(null)
+  const [printing, setPrinting] = useState(false)
 
   useEffect(() => {
     const fetchOrder = async () => {
@@ -109,11 +127,35 @@ function UserOrderDetails() {
     )
   }
 
-  // Get foaie de zahar photos
-  const foaieDeZaharPhotos = order.photos.filter(p => p.isFoaieDeZahar)
-  const regularPhotos = order.photos.filter(p => !p.isFoaieDeZahar)
   const createdDateClass = getDateRecencyClass(order.createdAt)
   const pickupDateClass = getDateRecencyClass(order.pickupDate)
+  const cakes: NonNullable<OrderData['cakes']> = order.cakes ?? [
+    { cakeType: order.cakeType, weight: order.weight, customWeight: order.customWeight, shape: order.shape, floors: order.floors },
+    { cakeType: order.cake2Type, weight: order.cake2Weight, customWeight: order.cake2CustomWeight, shape: order.cake2Shape, floors: order.cake2Floors },
+  ].filter(cake => cake.cakeType)
+  const { byCake, otherProducts, unassigned } = groupOrderPhotos(cakes, order.photos)
+  const foaieDeZaharPhotos = unassigned.filter(photo => photo.isFoaieDeZahar)
+  const regularPhotos = unassigned.filter(photo => !photo.isFoaieDeZahar)
+  const orderPhotoGroups = [
+    { title: 'Poze alte produse', photos: otherProducts },
+    { title: 'Poze fără tort asociat', photos: regularPhotos },
+  ]
+  const ownOrder = order.createdByUsername === localStorage.getItem('authToken')
+  const editingNotice = ownOrder ? orderEditingNotice() : null
+
+  const reprint = async () => {
+    setPrinting(true)
+    setPrintError(null)
+    try {
+      await downloadOrderPdf(order.id, order.orderNumber, true)
+    } catch (error) {
+      setPrintError(axios.isAxiosError(error) && error.response?.status === 401
+        ? 'Autentifică-te din nou ca să poți retipări comanda.'
+        : 'PDF-ul nu s-a putut genera. Încearcă din nou.')
+    } finally {
+      setPrinting(false)
+    }
+  }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary via-purple-50 to-primary">
@@ -121,12 +163,26 @@ function UserOrderDetails() {
       <div className="absolute bottom-20 left-20 w-80 h-80 bg-accent-pink/10 rounded-full blur-3xl animate-float" style={{ animationDelay: '2s' }}></div>
       
       <div className="container mx-auto px-4 py-8 relative z-10">
+        <div className="mb-8 flex flex-wrap items-center gap-3">
         <button
           onClick={() => navigate('/my-orders')}
-          className="mb-8 btn-neumorphic px-6 py-3 rounded-2xl font-bold text-secondary hover:scale-105 transition-all inline-flex items-center gap-2"
+          className="btn-neumorphic px-6 py-3 rounded-2xl font-bold text-secondary"
         >
           ← Înapoi la comenzi
         </button>
+        {ownOrder && !editingNotice && (
+          <>
+            <button type="button" className="btn-active rounded-2xl px-6 py-3 font-bold" onClick={() => navigate(`/my-orders/${order.id}/edit`)}>
+              Editează comanda
+            </button>
+            <button type="button" className="btn-neumorphic rounded-2xl px-6 py-3 font-bold text-secondary disabled:opacity-50" disabled={printing} onClick={reprint}>
+              {printing ? 'Se pregătește PDF-ul…' : 'Retipărește comanda'}
+            </button>
+          </>
+        )}
+        </div>
+        {editingNotice && <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
+        {printError && <p role="alert" className="mb-4 text-red-700">{printError}</p>}
 
         <div className="text-center mb-12">
           <div className="inline-flex items-center justify-center w-24 h-24 rounded-full bg-gradient-to-r from-accent-purple to-accent-pink shadow-glow-purple mb-6 animate-float">
@@ -202,56 +258,16 @@ function UserOrderDetails() {
           <div className="card-neumorphic space-y-4">
             <h2 className="text-3xl font-bold text-gradient mb-6">🎂 Detalii tort</h2>
             <div className="space-y-3">
-              <p className="text-sm font-bold text-secondary/80">Tort 1</p>
-              <div className="bg-primary/50 p-4 rounded-2xl">
-                <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
-                <p className="font-bold text-secondary text-lg">{order.cakeType}</p>
-              </div>
-              <div className="bg-primary/50 p-4 rounded-2xl">
-                <p className="text-sm text-secondary/60 mb-1">Greutate</p>
-                <p className="font-bold text-secondary text-lg">{order.weight === 'ALTĂ GREUTATE' ? order.customWeight : order.weight}</p>
-              </div>
-              {order.shape && (
-                <div className="bg-primary/50 p-4 rounded-2xl">
-                  <p className="text-sm text-secondary/60 mb-1">Formă</p>
-                  <p className="font-bold text-secondary text-lg">{order.shape}</p>
-                </div>
-              )}
-              {order.floors && (
-                <div className="bg-primary/50 p-4 rounded-2xl">
-                  <p className="text-sm text-secondary/60 mb-1">Număr etaje</p>
-                  <p className="font-bold text-secondary text-lg">{order.floors} {parseInt(order.floors, 10) === 1 ? 'etaj' : 'etaje'}</p>
-                </div>
-              )}
-              {order.cake2Type && (
-                <>
-                  <p className="text-sm font-bold text-secondary/80 pt-2 border-t border-primary/20">Tort 2</p>
-                  <div className="bg-primary/50 p-4 rounded-2xl">
-                    <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
-                    <p className="font-bold text-secondary text-lg">{order.cake2Type}</p>
-                  </div>
-                  <div className="bg-primary/50 p-4 rounded-2xl">
-                    <p className="text-sm text-secondary/60 mb-1">Greutate</p>
-                    <p className="font-bold text-secondary text-lg">
-                      {order.cake2Weight === 'ALTĂ GREUTATE' ? order.cake2CustomWeight : order.cake2Weight}
-                    </p>
-                  </div>
-                  {order.cake2Shape && (
-                    <div className="bg-primary/50 p-4 rounded-2xl">
-                      <p className="text-sm text-secondary/60 mb-1">Formă</p>
-                      <p className="font-bold text-secondary text-lg">{order.cake2Shape}</p>
-                    </div>
-                  )}
-                  {order.cake2Floors && (
-                    <div className="bg-primary/50 p-4 rounded-2xl">
-                      <p className="text-sm text-secondary/60 mb-1">Număr etaje</p>
-                      <p className="font-bold text-secondary text-lg">
-                        {order.cake2Floors} {parseInt(order.cake2Floors, 10) === 1 ? 'etaj' : 'etaje'}
-                      </p>
-                    </div>
-                  )}
-                </>
-              )}
+              {cakes.length === 0 && <p className="text-sm text-secondary/70">Comanda nu conține torturi.</p>}
+              {cakes.map((cake, index) => (
+                <section key={cake.id ?? index} aria-labelledby={`order-cake-${index}`} className="space-y-3 rounded-2xl border border-secondary/15 p-4">
+                  <h3 id={`order-cake-${index}`} className="font-bold text-secondary">Tort {index + 1}</h3>
+                  <p className="text-secondary">{[cake.cakeType, cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,
+                    cake.shape, cake.floors && `${cake.floors} ${Number(cake.floors) === 1 ? 'etaj' : 'etaje'}`].filter(Boolean).join(' · ')}</p>
+                  <CakeExtraDetails details={{ ...cake.details, decoration: getCakeDecoration(cake, index, order) }} />
+                  <CakePhotoGallery cakeNumber={index + 1} photos={byCake[index]} />
+                </section>
+              ))}
               {order.otherProducts && (
                 <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
                   <p className="text-sm text-secondary/60 mb-1">Alte produse</p>
@@ -261,57 +277,10 @@ function UserOrderDetails() {
             </div>
           </div>
 
-          {/* Decor Details */}
-          <div className="card-neumorphic space-y-4 lg:col-span-2">
-            <h2 className="text-3xl font-bold text-gradient mb-6">🎨 Detalii decor</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="bg-primary/50 p-4 rounded-2xl">
-                <p className="text-sm text-secondary/60 mb-1">Îmbrăcat în</p>
-                <p className="font-bold text-secondary text-lg">{order.coating}</p>
-              </div>
-              {order.colors.length > 0 && (
-                <div className="bg-primary/50 p-4 rounded-2xl">
-                  <p className="text-sm text-secondary/60 mb-3">Culori selectate</p>
-                  <div className="flex gap-3 flex-wrap">
-                    {order.colors.map((color, idx) => (
-                      <div
-                        key={idx}
-                        className="px-3 py-2 rounded-xl shadow-neumorphic bg-white/70 flex items-center gap-2"
-                        title={color}
-                      >
-                        <span
-                          className="w-4 h-4 rounded-full border border-secondary/20 shadow-sm"
-                          style={{ backgroundColor: resolveColorValue(color) }}
-                        />
-                        <span className="text-sm font-semibold text-secondary">{color}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <div className="bg-primary/50 p-4 rounded-2xl">
-                <p className="text-sm text-secondary/60 mb-1">Tip decor</p>
-                <p className="font-bold text-secondary text-lg">{order.decorType}</p>
-              </div>
-              {order.decorDetails && (
-                <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
-                  <p className="text-sm text-secondary/60 mb-2">Detalii decor</p>
-                  <p className="font-bold text-secondary text-lg">{order.decorDetails}</p>
-                </div>
-              )}
-              {order.observations && (
-                <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
-                  <p className="text-sm text-secondary/60 mb-2">Observații</p>
-                  <p className="font-bold text-secondary text-lg">{order.observations}</p>
-                </div>
-              )}
-            </div>
-          </div>
-
           {/* Foaie de Zahar */}
           {foaieDeZaharPhotos.length > 0 && (
             <div className="card-neumorphic space-y-4 lg:col-span-2">
-              <h2 className="text-3xl font-bold text-gradient mb-6">📄 Foaie de zahar</h2>
+              <h2 className="text-3xl font-bold text-gradient mb-6">📄 Foi de zahăr fără tort asociat</h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {foaieDeZaharPhotos.map((photo, index) => {
                   const fullUrl = getAbsoluteUrl(photo.url)
@@ -342,11 +311,11 @@ function UserOrderDetails() {
           )}
 
           {/* Regular Photos */}
-          {regularPhotos.length > 0 && (
-            <div className="card-neumorphic space-y-4 lg:col-span-2">
-              <h2 className="text-3xl font-bold text-gradient mb-6">📸 Poze încărcate ({regularPhotos.length})</h2>
+          {orderPhotoGroups.map(({ title, photos }) => photos.length > 0 && (
+            <div key={title} className="card-neumorphic space-y-4 lg:col-span-2">
+              <h2 className="text-3xl font-bold text-gradient mb-6">📸 {title} ({photos.length})</h2>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
-                {regularPhotos.map((photo, index) => {
+                {photos.map((photo, index) => {
                   const fullUrl = getAbsoluteUrl(photo.url)
                   return (
                     <a
@@ -372,7 +341,7 @@ function UserOrderDetails() {
                 })}
               </div>
             </div>
-          )}
+          ))}
         </div>
       </div>
     </div>

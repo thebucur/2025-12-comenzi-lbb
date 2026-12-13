@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import axios from 'axios'
 import api from '../services/api'
 import { useOrder } from '../context/OrderContext'
+import PhotoPasteTarget from './PhotoPasteTarget'
 import { getLocalNetworkUrl, getLocalNetworkIP } from '../utils/network'
 
 const MAX_CAKE_PHOTOS = 3
@@ -142,17 +143,20 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
   }
 
   const handleFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
-    const files = event.target.files
-    if (!files || files.length === 0) return
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    await uploadFiles(files)
+  }
 
+  const uploadFiles = async (files: File[]) => {
     const remainingSlots = maxPhotos - photoList.length
-    if (remainingSlots <= 0) return
+    if (!files.length || isUploading || remainingSlots <= 0) return
 
     const sessionId = ensureSession()
     setIsUploading(true)
     try {
       const formData = new FormData()
-      for (const file of Array.from(files).slice(0, remainingSlots)) {
+      for (const file of files.slice(0, remainingSlots)) {
         formData.append('photos', file, file.name)
       }
       const uploadPath = isOtherProducts
@@ -183,7 +187,6 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
       }
     } finally {
       setIsUploading(false)
-      event.target.value = ''
     }
   }
 
@@ -291,6 +294,7 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
                 💻 LOCAL
                 <span className="text-sm font-normal opacity-80">(Din device)</span>
               </button>
+              <PhotoPasteTarget disabled={reachedLimit || isUploading} upload={uploadFiles} />
             </div>
             <button
               onClick={() => setShowPickerModal(false)}
