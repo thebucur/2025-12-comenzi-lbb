@@ -1,14 +1,13 @@
 import { Request, Response } from 'express'
-import sharp from 'sharp'
+import { Prisma } from '@prisma/client'
 import { v4 as uuidv4 } from 'uuid'
 import fs from 'fs/promises'
 import path from 'path'
 import prisma from '../lib/prisma'
+import { orderPhotoDirectory as UPLOAD_DIR, storeOrderPhoto } from '../services/order-photo-storage'
 
 // Use Railway persistent volume for production, local directory for development
 // Railway volume should be mounted at /app/storage
-const STORAGE_BASE = process.env.STORAGE_BASE || process.env.RAILWAY_VOLUME_MOUNT_PATH || process.cwd()
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(STORAGE_BASE, 'uploads')
 
 interface PendingPhoto {
   url: string
@@ -21,6 +20,11 @@ interface PendingPhoto {
 const PENDING_UPLOAD_TTL_DAYS = Number(process.env.PENDING_UPLOAD_TTL_DAYS || 7)
 const MAX_CAKE_PHOTOS = 3
 const MAX_OTHER_PRODUCT_PHOTOS = 2
+
+async function cakeKeyForSession(db: Pick<Prisma.TransactionClient, 'orderCake'>, sessionId: string, orderId: string) {
+  const cake = await db.orderCake.findFirst({ where: { photoKey: sessionId, orderId }, select: { photoKey: true } })
+  return cake?.photoKey ?? null
+}
 
 async function countSessionPhotos(
   sessionId: string,
@@ -41,6 +45,7 @@ async function countSessionPhotos(
   const orderCount = await prisma.photo.count({
     where: {
       orderId,
+      cakeKey: isOtherProducts ? null : await cakeKeyForSession(prisma, sessionId, orderId),
       isFoaieDeZahar: false,
       isOtherProducts,
     },
@@ -55,6 +60,25 @@ async function ensureUploadSession(sessionId: string) {
     create: { id: sessionId },
     update: {},
     select: { id: true, orderId: true },
+  })
+}
+
+async function saveSessionPhoto(sessionId: string, photo: PendingPhoto) {
+  await prisma.$transaction(async tx => {
+    // Serialize linking and uploads so an upload finishing during submission still lands on its cake.
+    const { orderId } = await tx.uploadSession.update({
+      where: { id: sessionId }, data: { updatedAt: new Date() }, select: { orderId: true },
+    })
+    const isFoaieDeZahar = photo.isFoaieDeZahar ?? false
+    const isOtherProducts = photo.isOtherProducts ?? false
+    if (orderId) {
+      const cakeKey = isOtherProducts ? null : await cakeKeyForSession(tx, sessionId, orderId)
+      await tx.photo.create({ data: { orderId, url: photo.url, path: photo.path, cakeKey, isFoaieDeZahar, isOtherProducts } })
+      return
+    }
+    await tx.uploadPhoto.create({ data: {
+      uploadSessionId: sessionId, url: photo.url, path: photo.path, filename: photo.filename, isFoaieDeZahar, isOtherProducts,
+    } })
   })
 }
 
@@ -116,75 +140,10 @@ export const uploadPhoto = async (req: Request, res: Response) => {
       try {
         console.log(`Processing file ${file.originalname} (${(file.size / 1024 / 1024).toFixed(2)}MB)`)
         
-        // Compress and resize image with more aggressive compression for Railway
-        const compressed = await sharp(file.buffer)
-          .resize(800, 800, { // Reduced from 1000x1000 to save memory
-            fit: 'inside',
-            withoutEnlargement: true,
-          })
-          .jpeg({ quality: 75 }) // Reduced from 80 to save space and memory
-          .toBuffer()
-
-        console.log(`Compressed to ${(compressed.length / 1024 / 1024).toFixed(2)}MB`)
-
-        // Generate unique filename
-        const filename = `${uuidv4()}.jpg`
-        const filepath = path.join(UPLOAD_DIR, filename)
-
-        // Save file
-        await fs.writeFile(filepath, compressed)
-        
-        // Clear buffer from memory immediately after writing
+        const stored = await storeOrderPhoto(file)
         file.buffer = Buffer.alloc(0)
-
-        // Return URL (in production, this would be a cloud storage URL)
-        const url = `/uploads/${filename}`
-
-        // Persist session + pending uploads in DB so it works across instances
-        if (uploadSession.orderId) {
-          // Order already exists, save photo immediately with retry logic
-          let retries = 3
-          let saved = false
-          
-          while (retries > 0 && !saved) {
-            try {
-              await prisma.photo.create({
-                data: {
-                  orderId: uploadSession.orderId,
-                  url,
-                  path: filepath,
-                  isOtherProducts,
-                },
-              })
-              console.log(`Photo saved immediately for order ${uploadSession.orderId}`)
-              saved = true
-            } catch (dbError: any) {
-              retries--
-              if (retries === 0) throw dbError
-              console.warn(`Database error, retrying... (${retries} attempts left)`, dbError.message)
-              // Wait before retry with exponential backoff
-              await new Promise(resolve => setTimeout(resolve, 1000 * (4 - retries)))
-            }
-          }
-        } else {
-          // Order doesn't exist yet, store photo as pending
-          await prisma.uploadPhoto.create({
-            data: {
-              uploadSessionId: sessionId,
-              url,
-              path: filepath,
-              filename,
-              isFoaieDeZahar: false,
-              isOtherProducts,
-            },
-          })
-          console.log(`Photo stored as pending for session ${sessionId}`, {
-            url,
-            path: filepath,
-          })
-        }
-
-        results.push({ url, path: filepath, filename })
+        await saveSessionPhoto(sessionId, { ...stored, isOtherProducts })
+        results.push(stored)
       } catch (fileErr) {
         console.error('File processing failed', {
           filename: file.originalname,
@@ -192,12 +151,7 @@ export const uploadPhoto = async (req: Request, res: Response) => {
           size: file.size,
           error: fileErr,
         })
-        // Continue processing other files instead of failing completely
-        // Clean up any partial file
-        const partialPath = path.join(UPLOAD_DIR, `${uuidv4()}.jpg`)
-        try {
-          await fs.unlink(partialPath).catch(() => {})
-        } catch {}
+        // Continue processing the remaining files.
       }
     }
 
@@ -242,60 +196,39 @@ export async function sessionHasOtherProductPhotos(sessionId: string | null | un
   return count > 0
 }
 
-export const linkSessionToOrder = async (sessionId: string, orderId: string) => {
-  console.log(`Linking session ${sessionId} to order ${orderId}`)
+export class PhotoSessionConflict extends Error {}
 
-  // Persist session→order mapping in DB (works across instances)
-  await prisma.uploadSession.upsert({
-    where: { id: sessionId },
-    create: { id: sessionId, orderId },
-    update: { orderId },
-    select: { id: true },
+export async function linkSessionToOrder(tx: Prisma.TransactionClient, sessionId: string, orderId: string) {
+  // Lock the upload session in the same transaction that creates the order.
+  await tx.uploadSession.createMany({ data: { id: sessionId }, skipDuplicates: true })
+  const result = await tx.uploadSession.updateMany({
+    where: { id: sessionId, OR: [{ orderId: null }, { orderId }] },
+    data: { orderId },
+  })
+  if (!result.count) throw new PhotoSessionConflict('Sesiunea foto aparține deja altei comenzi. Verifică pozele înainte de a trimite din nou.')
+
+  const cakeKey = await cakeKeyForSession(tx, sessionId, orderId)
+  const pending = await tx.uploadPhoto.findMany({
+    where: { uploadSessionId: sessionId, linkedAt: null },
+    orderBy: { createdAt: 'asc' },
   })
 
-  // Consume all pending uploads from DB and attach to order in a single transaction
-  let retries = 3
-  while (retries > 0) {
-    try {
-      await prisma.$transaction(
-        async (tx) => {
-          const pending = await tx.uploadPhoto.findMany({
-            where: { uploadSessionId: sessionId, linkedAt: null },
-            orderBy: { createdAt: 'asc' },
-          })
-
-          console.log(`Found ${pending.length} pending photos for session ${sessionId}`)
-          if (pending.length === 0) return
-
-          for (const p of pending) {
-            const created = await tx.photo.create({
-              data: {
-                orderId,
-                url: p.url,
-                path: p.path,
-                isFoaieDeZahar: p.isFoaieDeZahar,
-                isOtherProducts: p.isOtherProducts,
-              },
-              select: { id: true },
-            })
-
-            await tx.uploadPhoto.update({
-              where: { id: p.id },
-              data: { linkedAt: new Date(), linkedPhotoId: created.id },
-            })
-          }
-        },
-        { maxWait: 5000, timeout: 15000 },
-      )
-
-      return
-    } catch (err) {
-      retries--
-      console.error(`Error linking pending photos to order (${retries} retries left):`, err)
-      if (retries > 0) {
-        await new Promise((r) => setTimeout(r, 2000 * (4 - retries)))
-      }
-    }
+  for (const photo of pending) {
+    const linked = await tx.photo.create({
+      data: {
+        orderId,
+        url: photo.url,
+        path: photo.path,
+        isFoaieDeZahar: photo.isFoaieDeZahar,
+        isOtherProducts: photo.isOtherProducts,
+        cakeKey: photo.isOtherProducts ? null : cakeKey,
+      },
+      select: { id: true },
+    })
+    await tx.uploadPhoto.update({
+      where: { id: photo.id },
+      data: { linkedAt: new Date(), linkedPhotoId: linked.id },
+    })
   }
 }
 
@@ -303,6 +236,21 @@ export const getPhotosBySession = (sessionId: string): PendingPhoto[] => {
   // Kept for backward-compat in code paths; session photos are persisted in DB now.
   // Prefer `getPhotosBySessionId` endpoint.
   return []
+}
+
+export const removePendingPhoto = async (req: Request, res: Response) => {
+  const { url } = req.body ?? {}
+  if (typeof url !== 'string' || !url.startsWith('/uploads/')) return res.sendStatus(400)
+  try {
+    const result = await prisma.uploadPhoto.deleteMany({ where: {
+      uploadSessionId: req.params.sessionId, url, linkedAt: null,
+    } })
+    if (!result.count) return res.sendStatus(404)
+    return res.sendStatus(204)
+  } catch (error) {
+    console.error('Error removing pending photo:', error)
+    return res.sendStatus(500)
+  }
 }
 
 export const getPhotosBySessionId = async (req: Request, res: Response) => {
@@ -436,6 +384,7 @@ export const uploadFoaieDeZahar = async (req: Request, res: Response) => {
     }
 
     const { sessionId } = req.params
+    await ensureUploadSession(sessionId)
 
     // Ensure upload directory exists
     await fs.mkdir(UPLOAD_DIR, { recursive: true })
@@ -455,64 +404,7 @@ export const uploadFoaieDeZahar = async (req: Request, res: Response) => {
 
       const photoData: PendingPhoto = { url, path: filepath, filename, isFoaieDeZahar: true }
 
-      const uploadSession = await ensureUploadSession(sessionId)
-      if (uploadSession.orderId) {
-        // Order already exists, try to save photo immediately with flag and retry logic
-        let retries = 3
-        let saved = false
-        
-        while (retries > 0 && !saved) {
-          try {
-            await prisma.photo.create({
-              data: {
-                orderId: uploadSession.orderId,
-                url,
-                path: filepath,
-                isFoaieDeZahar: true,
-              },
-            })
-            console.log(`Foaie de zahar photo saved immediately for order ${uploadSession.orderId}`)
-            saved = true
-          } catch (dbError: any) {
-            // If column doesn't exist, save without the flag
-            if (dbError?.code === 'P2022') {
-              console.log('isFoaieDeZahar column not found, saving as regular photo')
-              try {
-                await prisma.photo.create({
-                  data: {
-                    orderId: uploadSession.orderId,
-                    url,
-                    path: filepath,
-                  },
-                })
-                saved = true
-              } catch (fallbackError) {
-                retries--
-                if (retries === 0) throw fallbackError
-                console.warn(`Database error, retrying... (${retries} attempts left)`)
-                await new Promise(resolve => setTimeout(resolve, 1000 * (4 - retries)))
-              }
-            } else {
-              retries--
-              if (retries === 0) throw dbError
-              console.warn(`Database error, retrying... (${retries} attempts left)`, dbError.message)
-              await new Promise(resolve => setTimeout(resolve, 1000 * (4 - retries)))
-            }
-          }
-        }
-      } else {
-        // Order doesn't exist yet, store photo as pending in DB (keep newest as the one that matters)
-        await prisma.uploadPhoto.create({
-          data: {
-            uploadSessionId: sessionId,
-            url: photoData.url,
-            path: photoData.path,
-            filename: photoData.filename,
-            isFoaieDeZahar: true,
-          },
-        })
-        console.log(`Foaie de zahar photo stored as pending for session ${sessionId}`)
-      }
+      await saveSessionPhoto(sessionId, photoData)
 
       res.json({ url, filename })
     } catch (fileErr) {

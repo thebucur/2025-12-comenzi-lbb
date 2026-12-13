@@ -1,12 +1,15 @@
 import axios from 'axios'
 import { useState, useEffect } from 'react'
-import { useOrder } from '../../context/OrderContext'
+import { makeEmptyCake, useOrder } from '../../context/OrderContext'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
-import { resolveColorValue } from '../../constants/colors'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import { displayCakeType, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import { displayCakeType, emptyCakeDecoration, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import type { CakeDelivery } from '../../types/order.types'
+import CakeDeliveryEditor from '../CakeDeliveryEditor'
+import CakePhotoGallery from '../CakePhotoGallery'
+import CakeExtraDetails from '../CakeExtraDetails'
 
 const REQUIRED_FIELD_LABELS: Record<string, string> = {
   deliveryMethod: 'Metodă de livrare',
@@ -24,6 +27,7 @@ interface ModalState {
   title: string
   messages: string[]
   onClose?: () => void
+  cozonacCakeId?: string
 }
 
 function Screen4Finalizare() {
@@ -31,6 +35,16 @@ function Screen4Finalizare() {
   const navigate = useNavigate()
   const [, setSearchParams] = useSearchParams()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [deliveryCakeId, setDeliveryCakeId] = useState<string | null>(null)
+  const confirmedCakes = order.cakes.filter(isCakeValid)
+  const cakeSessionIds = confirmedCakes.map(cake => cake.id).join(',')
+  const defaultDelivery: CakeDelivery = {
+    deliveryMethod: order.deliveryMethod ?? 'ridicare',
+    location: order.location,
+    address: order.address || null,
+    pickupDate: order.pickupDate,
+    pickupTime: order.pickupTime || null,
+  }
   const [nextOrderNumber, setNextOrderNumber] = useState<number | null>(null)
   const [pdfSettings, setPdfSettings] = useState({ recipientEmail: '', sendEmail: true, downloadPdf: false })
   const [modal, setModal] = useState<ModalState>({ visible: false, type: 'success', title: '', messages: [] })
@@ -76,10 +90,65 @@ function Screen4Finalizare() {
     fetchPdfSettings()
   }, [])
 
+  useEffect(() => {
+    if (!cakeSessionIds || isSubmitting || order.orderNumber) return
+
+    const sessions = cakeSessionIds.split(',')
+    let active = true
+    let pending = false
+    const refresh = async () => {
+      if (pending) return
+      pending = true
+      try {
+        const results = await Promise.allSettled(sessions.map(async id => {
+          const { data } = await api.get<{
+            photos: Array<{ url: string }>
+            foaieDeZahar: { url: string } | null
+          }>(`/upload/${id}/photos`)
+          return [id, data] as const
+        }))
+        if (!active) return
+        const photosByCake = new Map(results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []))
+        updateOrder(current => {
+          const cakes = current.cakes.map(cake => {
+            const uploaded = photosByCake.get(cake.id)
+            if (!uploaded) return cake
+            const photos = uploaded.photos.map(photo => photo.url)
+            const sugarPhoto = uploaded.foaieDeZahar?.url ?? null
+            const currentPhotos = cake.photos ?? []
+            if (sugarPhoto === (cake.foaieDeZaharPhoto ?? null) && photos.length === currentPhotos.length
+              && photos.every((url, index) => url === currentPhotos[index])) return cake
+            return { ...cake, photos, foaieDeZaharPhoto: sugarPhoto }
+          })
+          return cakes.some((cake, index) => cake !== current.cakes[index]) ? { cakes } : undefined
+        })
+      } finally {
+        pending = false
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 2000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [cakeSessionIds, isSubmitting, order.orderNumber, updateOrder])
+
   const handleEdit = (step: number, tab?: 'tort' | 'alte-produse') => {
     const params: Record<string, string> = { step: step.toString(), edit: '1' }
     if (tab) params.tab = tab
     setSearchParams(params)
+  }
+
+  const addCake = () => {
+    const empty = order.cakes.find(cake => !isCakeStarted(cake))
+    const cake = empty ?? makeEmptyCake()
+    if (!empty) updateOrder({ cakes: [...order.cakes, { ...cake, details: { decoration: emptyCakeDecoration } }] })
+    setSearchParams({ step: '2', edit: '1', tab: 'tort', cake: cake.id })
+  }
+
+  const saveCakeDelivery = (cakeId: string, delivery?: CakeDelivery) => {
+    updateOrder({ cakes: order.cakes.map(cake => cake.id === cakeId
+      ? { ...cake, details: { ...cake.details, delivery } }
+      : cake) })
+    setDeliveryCakeId(null)
   }
 
   // Helper function to convert relative URL to absolute (same as PhotoUpload)
@@ -129,9 +198,12 @@ function Screen4Finalizare() {
       const hasAnyCake = startedCakes.length > 0
 
       if (hasAnyCake) {
-        startedCakes.forEach((cake) => {
+        startedCakes.forEach((cake, index) => {
           if (!isCakeValid(cake)) {
             missingFields.push('Detalii tort (tip, greutate, formă, etaje)')
+          }
+          if (index > 0 && (!cake.details?.decoration?.coating || !cake.details.decoration.decorType)) {
+            missingFields.push(`Decor pentru tortul ${index + 1}`)
           }
         })
         if (!order.coating) missingFields.push('Îmbrăcăminte')
@@ -167,13 +239,15 @@ function Screen4Finalizare() {
       const createdByUsername = localStorage.getItem('authToken') || null
       
       // Only send fully-valid cakes (started but invalid cakes are blocked by validation above)
-      const validCakes = order.cakes.filter(isCakeValid).map((c, idx) => ({
+      const validCakes = confirmedCakes.map((c, idx) => ({
         position: idx + 1,
         cakeType: resolveCakeType(c.cakeType, c.customCakeType),
         weight: c.weight || null,
         customWeight: c.customWeight || null,
         shape: c.shape || null,
         floors: c.floors || null,
+        details: { ...c.details, decoration: getCakeDecoration(c, idx, order) },
+        photoKey: c.id,
       }))
 
       // Prepare order data with proper formatting
@@ -201,26 +275,10 @@ function Screen4Finalizare() {
         createdByUsername: createdByUsername,
       }
       
-      console.log('Submitting order data:', JSON.stringify(orderData, null, 2))
-      
       const response = await api.post('/orders', orderData)
       const orderNumber = response.data.orderNumber
       
-      // Extract photos from response and convert to absolute URLs
-      const photos = response.data.photos || []
-      const photoUrls = photos.map((photo: { url: string }) => getAbsoluteUrl(photo.url))
-      
-      console.log('Order created with photos:', {
-        orderNumber,
-        photoCount: photoUrls.length,
-        photoUrls,
-      })
-      
-      // Update order with photos before showing summary
-      updateOrder({ 
-        orderNumber,
-        photos: photoUrls,
-      })
+      updateOrder({ orderNumber })
       
       // Generate PDF și trimitere email (conform setărilor)
       const pdfRes = await api.post(
@@ -265,9 +323,9 @@ function Screen4Finalizare() {
       if (pdfSettings.downloadPdf) {
         parts.push('PDF-ul a fost descărcat.')
       }
-      showModal('success', 'Comandă trimisă!', parts, () => {
-        resetOrder()
-        navigate('/?step=1', { replace: true })
+      setModal({ visible: true, type: 'success', title: 'Comandă trimisă!', messages: parts,
+        cozonacCakeId: validCakes.length ? response.data.id : undefined,
+        onClose: () => { resetOrder(); navigate('/?step=1', { replace: true }) },
       })
     } catch (error: unknown) {
       console.error('Error submitting order:', error)
@@ -415,22 +473,17 @@ function Screen4Finalizare() {
 
       {/* Summary Card 2: Produse */}
       <div className="card-neumorphic relative">
-        <button
-          onClick={() => handleEdit(2, 'tort')}
-          className="absolute top-6 right-6 btn-neumorphic px-4 py-2 rounded-xl font-bold text-accent-purple hover:scale-105 transition-all duration-300"
-        >
-          ✏️ EDITEAZĂ
-        </button>
         <h3 className="text-2xl font-bold text-gradient mb-6">🎂 Produse</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {order.cakes.filter(isCakeValid).length === 0 ? (
+          {confirmedCakes.length === 0 ? (
             <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
               <p className="text-sm text-secondary/60 mb-1">Tort</p>
               <p className="font-bold text-secondary">🚫 NU ARE TORT</p>
             </div>
           ) : (
-            order.cakes.filter(isCakeValid).map((cake) => (
-              <div key={cake.id} className="md:col-span-2">
+            confirmedCakes.map((cake, index) => (
+              <section key={cake.id} aria-labelledby={`summary-cake-${cake.id}`} className="space-y-4 rounded-2xl border border-secondary/15 p-4 md:col-span-2">
+                <h4 id={`summary-cake-${cake.id}`} className="font-bold text-secondary">Tort {index + 1}</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {cake.cakeType && (
                     <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
@@ -461,34 +514,37 @@ function Screen4Finalizare() {
                     </div>
                   )}
                 </div>
-              </div>
+                <CakeExtraDetails details={{ ...cake.details, decoration: getCakeDecoration(cake, index, order) }} />
+                <CakePhotoGallery cakeNumber={index + 1} photos={[
+                  ...(cake.photos ?? []).map(url => ({ url })),
+                  ...(cake.foaieDeZaharPhoto ? [{ url: cake.foaieDeZaharPhoto, isFoaieDeZahar: true }] : []),
+                ]} />
+                {index > 0 && !cake.details?.delivery && <p className="text-sm text-secondary">Aceeași livrare ca la primul tort.</p>}
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" disabled={isSubmitting} className="btn-neumorphic rounded-xl px-4 py-2 text-sm font-semibold text-secondary"
+                    onClick={() => setSearchParams({ step: '2', tab: 'tort', edit: '1', cake: cake.id })}>
+                    Editează tortul
+                  </button>
+                  <button type="button" disabled={isSubmitting} className="btn-neumorphic rounded-xl px-4 py-2 text-sm font-semibold text-secondary"
+                    onClick={() => setSearchParams({ step: '3', edit: '1', cake: cake.id })}>
+                    Editează decorul și pozele
+                  </button>
+                  <button type="button" disabled={isSubmitting} className="btn-neumorphic rounded-xl px-4 py-2 text-sm font-semibold text-secondary"
+                    onClick={() => index === 0 ? handleEdit(1) : setDeliveryCakeId(cake.id)}>
+                    Modifică detaliile de livrare
+                  </button>
+                </div>
+                {deliveryCakeId === cake.id && <CakeDeliveryEditor
+                  cakeNumber={index + 1}
+                  delivery={cake.details?.delivery ?? defaultDelivery}
+                  onSave={(delivery) => saveCakeDelivery(cake.id, delivery)}
+                  onCancel={() => setDeliveryCakeId(null)}
+                />}
+              </section>
             ))
           )}
         </div>
 
-        {/* Decor photos (from step 3) */}
-        {order.photos.length > 0 && (
-          <div className="mt-6">
-            <p className="text-sm text-secondary/60 mb-3">Poze încărcate ({order.photos.length})</p>
-            <div className="grid grid-cols-4 gap-4">
-              {order.photos.map((photo, index) => (
-                <div key={index} className="shadow-neumorphic rounded-2xl overflow-hidden">
-                  <img
-                    src={getAbsoluteUrl(photo)}
-                    alt={`Poza ${index + 1}`}
-                    className="w-full h-24 object-cover"
-                    onError={(e) => {
-                      console.error('Error loading image:', photo, 'Full URL:', getAbsoluteUrl(photo))
-                      const target = e.target as HTMLImageElement
-                      target.style.border = '2px solid red'
-                      target.alt = `Eroare la încărcarea pozei ${index + 1}`
-                    }}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Summary Card: Alte produse */}
@@ -534,68 +590,6 @@ function Screen4Finalizare() {
         </div>
       )}
 
-      {/* Summary Card 3: Decor - Hidden when no cake */}
-      {order.cakes.some(isCakeValid) && (
-        <div className="card-neumorphic relative">
-          <button
-            onClick={() => handleEdit(3)}
-            className="absolute top-6 right-6 btn-neumorphic px-4 py-2 rounded-xl font-bold text-accent-purple hover:scale-105 transition-all duration-300"
-          >
-            ✏️ EDITEAZĂ
-          </button>
-          <h3 className="text-2xl font-bold text-gradient mb-6">🎨 Decor</h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {order.coating && (
-            <div className="bg-primary/50 p-4 rounded-2xl">
-              <p className="text-sm text-secondary/60 mb-1">Îmbrăcat în</p>
-              <p className="font-bold text-secondary">{order.coating}</p>
-            </div>
-          )}
-          
-          {order.colors.length > 0 && (
-            <div className="bg-primary/50 p-4 rounded-2xl">
-              <p className="text-sm text-secondary/60 mb-1">Culori</p>
-              <div className="flex gap-3 mt-2 flex-wrap">
-                {order.colors.map((color, idx) => (
-                  <div
-                    key={idx}
-                    className="px-3 py-2 rounded-xl shadow-neumorphic bg-white/70 flex items-center gap-2"
-                  >
-                    <span
-                      className="w-4 h-4 rounded-full border border-secondary/20 shadow-sm"
-                      style={{ backgroundColor: resolveColorValue(color) }}
-                    />
-                    <span className="text-sm font-semibold text-secondary">{color}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          
-          {order.decorType && (
-            <div className="bg-primary/50 p-4 rounded-2xl">
-              <p className="text-sm text-secondary/60 mb-1">Tip decor</p>
-              <p className="font-bold text-secondary">{order.decorType}</p>
-            </div>
-          )}
-          
-          {order.decorDetails && (
-            <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
-              <p className="text-sm text-secondary/60 mb-1">Detalii decor</p>
-              <p className="font-bold text-secondary">{order.decorDetails}</p>
-            </div>
-          )}
-          
-          {order.observations && (
-            <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
-              <p className="text-sm text-secondary/60 mb-1">Observații</p>
-              <p className="font-bold text-secondary">{order.observations}</p>
-            </div>
-          )}
-        </div>
-        </div>
-      )}
-
       {/* Patiserie toggle */}
       <div className="card-neumorphic">
         <label className="flex items-start gap-3 cursor-pointer select-none">
@@ -615,10 +609,22 @@ function Screen4Finalizare() {
       </div>
 
       {/* Submit Button */}
-      <div className="flex justify-center mt-12">
+      <div className="mt-12 flex flex-col items-center gap-4">
+        <button type="button" onClick={addCake} disabled={isSubmitting || deliveryCakeId !== null}
+          className="btn-neumorphic rounded-2xl px-6 py-3 text-base font-semibold text-secondary disabled:opacity-50">
+          {confirmedCakes.length ? 'Adaugă încă un tort' : 'Adaugă un tort'}
+        </button>
+        <button
+          type="button"
+          onClick={() => handleEdit(2, 'alte-produse')}
+          disabled={isSubmitting || deliveryCakeId !== null}
+          className="btn-neumorphic rounded-2xl px-6 py-3 text-base font-semibold text-secondary disabled:opacity-50"
+        >
+          Adaugă produse
+        </button>
         <button
           onClick={handleSubmit}
-          disabled={isSubmitting}
+          disabled={isSubmitting || deliveryCakeId !== null}
           className={`px-16 py-6 rounded-3xl font-bold text-2xl transition-all duration-300 ${
             isSubmitting
               ? 'bg-gray-300 text-gray-400 cursor-not-allowed shadow-neumorphic-inset'
@@ -676,6 +682,10 @@ function Screen4Finalizare() {
                 ))}
               </div>
 
+              {modal.cozonacCakeId && <button type="button" className="btn-neumorphic mb-3 rounded-xl px-5 py-3 font-bold text-secondary" onClick={() => {
+                resetOrder()
+                navigate(`/cozonaci?cake=${encodeURIComponent(modal.cozonacCakeId ?? '')}`)
+              }}>Adaugă comandă de cozonaci</button>}
               <button
                 onClick={closeModal}
                 className={`px-10 py-3 rounded-2xl font-bold text-lg transition-all duration-300 hover:scale-105 ${

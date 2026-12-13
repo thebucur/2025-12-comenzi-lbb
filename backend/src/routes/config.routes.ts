@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { authenticateOrderEditor, requireOrderAdmin } from '../middleware/order-edit-session'
 import {
   getGlobalConfigs,
   upsertGlobalConfig,
@@ -9,6 +10,8 @@ import {
 } from '../controllers/config.controller'
 
 const router = Router()
+
+router.use(authenticateOrderEditor, requireOrderAdmin)
 
 router.get('/global', getGlobalConfigs)
 router.post('/global', upsertGlobalConfig)

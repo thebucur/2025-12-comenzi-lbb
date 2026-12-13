@@ -31,6 +31,7 @@ function PhotoUpload() {
   const { sessionId } = useParams<{ sessionId: string }>()
   const [searchParams] = useSearchParams()
   const uploadType = searchParams.get('type') // 'foaie-de-zahar', 'other-products', or null for cake photos
+  const cakeNumber = searchParams.get('cake')
   const isFoaieDeZahar = uploadType === 'foaie-de-zahar'
   const isOtherProducts = uploadType === 'other-products'
   const maxPhotos = isFoaieDeZahar ? 1 : isOtherProducts ? 2 : 3
@@ -44,7 +45,7 @@ function PhotoUpload() {
 
   // Sync sessionId from URL to localStorage so polling in main app can find it
   useEffect(() => {
-    if (sessionId) {
+    if (sessionId && !cakeNumber) {
       const currentSession = localStorage.getItem('currentUploadSession')
       if (currentSession !== sessionId) {
         console.log(`Syncing sessionId from URL to localStorage: ${sessionId}`)
@@ -53,7 +54,7 @@ function PhotoUpload() {
         window.dispatchEvent(new CustomEvent('uploadSessionChanged', { detail: { sessionId } }))
       }
     }
-  }, [sessionId])
+  }, [sessionId, cakeNumber])
 
   // Debug: Log when photos state changes
   useEffect(() => {
@@ -409,6 +410,7 @@ function PhotoUpload() {
       <div className="max-w-md mx-auto">
         <h1 className="text-2xl font-bold mb-6 text-center">
           {isFoaieDeZahar ? '📄 Încarcă foaie de zahar' : '📸 Încarcă poze'}
+          {cakeNumber && <> · Tort {cakeNumber}</>}
         </h1>
         
         <div className="bg-gray-800 rounded-lg p-6 mb-6">

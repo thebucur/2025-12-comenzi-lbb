@@ -1,0 +1,1 @@
+ALTER TABLE "CozonacOrder" ADD COLUMN "protocol" BOOLEAN NOT NULL DEFAULT false;

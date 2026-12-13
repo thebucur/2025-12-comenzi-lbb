@@ -7,6 +7,7 @@ import https from 'https'
 import sharp from 'sharp'
 import crypto from 'crypto'
 import { formatPhoneDisplay } from '../utils/phone'
+import { deliveryKey, getCakeDetails } from '../utils/cakeDetails'
 
 // Use Railway persistent volume for production, local directory for development
 // Railway volume should be mounted at /app/storage
@@ -220,7 +221,7 @@ const ensureRobotoFonts = async (): Promise<{ regular: string | null; bold: stri
   }
 }
 
-export const generatePDF = async (orderId: string): Promise<{ filepath: string; orderNumber: number }> => {
+export const generatePDF = async (orderId: string, { persistPath = true, pastryOnly = false } = {}): Promise<{ filepath: string; orderNumber: number; splitDelivery: boolean }> => {
   try {
     console.log(`Starting PDF generation for order ${orderId}`)
     
@@ -234,6 +235,7 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
             path: true,
             isFoaieDeZahar: true,
             isOtherProducts: true,
+            cakeKey: true,
             createdAt: true,
           },
         },
@@ -244,6 +246,7 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     if (!order) {
       throw new Error('Order not found')
     }
+    const storedOrder = order
 
     // Debug: Log all photos and their isFoaieDeZahar status
     console.log(`Order #${order.orderNumber} has ${order.photos.length} photos:`)
@@ -252,23 +255,26 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     })
 
     // Filter photos by category
-    const foaieDeZaharPhoto = order.photos.find(photo => photo.isFoaieDeZahar === true) || null
-    let cakePhotos = order.photos.filter(
+    const sugarPhotos = order.photos.filter(photo => photo.isFoaieDeZahar)
+    const cakePhotos = order.photos.filter(
       photo => photo.isFoaieDeZahar !== true && photo.isOtherProducts !== true,
     )
-    let otherProductPhotos = order.photos.filter(
+    let sharedOtherPhotos = order.photos.filter(
       photo => photo.isFoaieDeZahar !== true && photo.isOtherProducts === true,
     )
 
-    const orderCakes = (order as { cakes?: Array<{ cakeType: string | null; weight: string | null; customWeight: string | null; shape: string | null; floors: string | null }> }).cakes ?? []
+    const allCakes = order.cakes
+    const photoKeys = new Set(allCakes.flatMap(cake => cake.photoKey ? [cake.photoKey] : []))
+    let sharedCakePhotos = cakePhotos.filter(photo => !photo.cakeKey || !photoKeys.has(photo.cakeKey))
+    const splitDelivery = new Set(allCakes.map(cake => deliveryKey(getCakeDetails(cake.details).delivery ?? order))).size > 1
 
     // Legacy orders: photos without flag on pastry-only orders belong to "alte produse"
-    if (otherProductPhotos.length === 0 && orderCakes.length === 0 && cakePhotos.length > 0) {
-      otherProductPhotos = cakePhotos
-      cakePhotos = []
+    if (sharedOtherPhotos.length === 0 && allCakes.length === 0 && sharedCakePhotos.length > 0) {
+      sharedOtherPhotos = sharedCakePhotos
+      sharedCakePhotos = []
     }
     
-    console.log(`Filtered: ${cakePhotos.length} cake photos, ${otherProductPhotos.length} other product photos, ${foaieDeZaharPhoto ? '1' : '0'} foaie de zahar photo`)
+    console.log(`Filtered: ${cakePhotos.length} cake photos, ${sharedOtherPhotos.length} other product photos, ${sugarPhotos.length} sugar sheets`)
 
     console.log(`Order found: ${order.orderNumber}`)
 
@@ -282,7 +288,7 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
   // Slightly tighter margins to keep everything on one page
   const doc = new PDFDocument({ margin: 40 })
   const baseFilename = `order-${order.orderNumber}.pdf`
-  const filename = await getUniqueFilename(baseFilename, PDF_DIR)
+  const filename = persistPath ? await getUniqueFilename(baseFilename, PDF_DIR) : `reprint-${crypto.randomUUID()}.pdf`
   const filepath = path.join(PDF_DIR, filename)
   console.log(`PDF filename selected (order): base=${baseFilename}, final=${filename}, dir=${PDF_DIR}`)
   const stream = createWriteStream(filepath)
@@ -314,8 +320,23 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     console.log('Note: Helvetica may not fully support Romanian diacritics')
   }
 
-  // Set default font for the document
-  doc.font(fontRegular).fontSize(12)
+  const renderPage = async (order: NonNullable<typeof storedOrder>, orderCakes: typeof allCakes, splitCake?: number) => {
+  const showShared = splitCake === undefined || splitCake === 1
+  const otherProductPhotos = showShared ? sharedOtherPhotos : []
+  const photoGroups = pastryOnly ? [] : orderCakes.flatMap((cake, index) => {
+    const photos = cakePhotos.filter(photo => cake.photoKey ? photo.cakeKey === cake.photoKey : allCakes.length === 1 && !photo.cakeKey)
+    return photos.length ? [{ photos, label: `Poze tort ${splitCake ?? index + 1}:` }] : []
+  })
+  const unassignedPhotos = sharedCakePhotos.filter(photo => photo.cakeKey || allCakes.length !== 1 || allCakes[0].photoKey)
+  if (showShared && !pastryOnly && unassignedPhotos.length) photoGroups.push({ photos: unassignedPhotos, label: 'Poze fara tort asociat:' })
+  const sugarCakeNumbers = pastryOnly ? [] : orderCakes.flatMap((cake, index) =>
+    sugarPhotos.some(photo => cake.photoKey ? photo.cakeKey === cake.photoKey : allCakes.length === 1 && !photo.cakeKey) ? [splitCake ?? index + 1] : [])
+  const unassignedSugar = !pastryOnly && showShared && sugarPhotos.some(photo =>
+    photo.cakeKey ? !photoKeys.has(photo.cakeKey) : allCakes.length !== 1 || Boolean(allCakes[0].photoKey))
+  const sugarLabel = sugarCakeNumbers.length
+    ? `FOAIE DE ZAHAR: ${sugarCakeNumbers.map(number => `TORT ${number}`).join(', ')}${unassignedSugar ? ' + FOAIE NEASOCIATA' : ''}`
+    : unassignedSugar ? 'ARE FOAIE DE ZAHAR' : ''
+  doc.fillColor('#000000').font(fontRegular).fontSize(12)
 
   // Layout helpers
   const margins = (doc as any).page?.margins || { left: 50, right: 50, top: 50, bottom: 50 }
@@ -336,13 +357,14 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
   ) => {
     if (value === null || value === undefined || value === '') return
     
-    const { highlightColor } = options || {}
     const cleanLabel = removeDiacritics(label)
     const cleanValue = removeDiacritics(value)
 
+    const fieldHeight = doc.font(fontRegular).fontSize(12).heightOfString(cleanLabel + ': ' + cleanValue, { width: leftColumnWidth })
     const remainingHeight = doc.page.height - margins.bottom - doc.y
-    if (remainingHeight <= 0) return // hard stop to keep single page
+    if (remainingHeight < Math.min(fieldHeight + 8, 34)) doc.addPage()
 
+    const highlightColor = fieldHeight + 8 <= doc.page.height - margins.bottom - doc.y ? options?.highlightColor : undefined
     const x = margins.left
     const y = doc.y
 
@@ -387,12 +409,11 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     ? `${deliveryWeekday ? `${deliveryWeekday} ` : ''}${deliveryDate}${deliveryTime ? ` - ${deliveryTime}` : ''}`
     : ''
   const headerParts = [`Comanda nr. ${order.orderNumber}`, deliveryMethodText]
+  if (splitCake !== undefined) headerParts.push(`Tort ${splitCake} din ${allCakes.length}`)
   if (dateTimePart) headerParts.push(dateTimePart)
   const headerTitle = headerParts.join(' / ')
   doc.font(fontBold).fontSize(16).text(removeDiacritics(headerTitle), { align: 'center' })
   doc.moveDown(0.6)
-
-  const columnStartY = doc.y
 
   type PhotoRow = { url: string; path: string | null }
 
@@ -491,230 +512,175 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     return lastCellBottom
   }
 
-  const addOtherProductsField = (value: string) => {
-    const cleanLabel = removeDiacritics('Alte produse')
-    const cleanValue = removeDiacritics(value)
+  // Anchor photos and the sugar notice to the first sheet before text can flow onto continuation sheets.
+  const pageBottomY = doc.page.height - margins.bottom
+  if (sugarLabel) {
+    const cleanText = removeDiacritics(sugarLabel)
+    doc.font(fontBold).fontSize(12).fillColor('#a11b15')
+      .text(cleanText, margins.left, doc.y, { width: availableWidth })
+    doc.moveDown(0.5).fillColor(textColor)
+  }
 
-    const x = margins.left
-    const y = doc.y
+  const sectionStartY = doc.y
+  const totalPhotoWeight = photoGroups.reduce((total, group) => total + group.photos.length + 1, 0)
+  const photoArea = pageBottomY - sectionStartY
+  const photosFitOnFirstSheet = photoGroups.every(group =>
+    photoArea * (group.photos.length + 1) / totalPhotoWeight >= 36 + group.photos.length * 38,
+  )
+  if (photosFitOnFirstSheet) {
+    let photoY = sectionStartY
+    for (const group of photoGroups) {
+      const nextY = photoY + photoArea * (group.photos.length + 1) / totalPhotoWeight
+      await renderPhotoColumn(group.photos, photoY, group.label, { bottomY: nextY - 5, maxPhotos: group.photos.length })
+      photoY = nextY
+    }
+  }
 
-    const fullText = `${cleanLabel}: ${cleanValue}`
-    const textHeight = doc.font(fontRegular).fontSize(12).heightOfString(fullText, {
-      width: leftColumnWidth,
-    })
+  doc.x = margins.left
+  doc.y = sectionStartY
 
-    const padding = 4
-
+  // PDFKit flows long notes to the next page. Identify the order on each continuation.
+  const continuationHeader = () => {
+    const { x, y } = doc
     doc.save()
-    doc.rect(x - padding, y - padding, leftColumnWidth + padding * 2, textHeight + padding * 2)
-    doc.fillAndStroke('#FFFF00', '#FFFF00')
+    doc.text(removeDiacritics(`Comanda nr. ${order.orderNumber}${splitCake === undefined ? '' : ` / Tort ${splitCake}`} / Continuare`),
+      margins.left, 16, { lineBreak: false })
     doc.restore()
-
-    doc.fillColor(labelColor)
-    doc.font(fontBold).fontSize(12).text(`${cleanLabel}: `, x, y, {
-      continued: true,
-      width: leftColumnWidth,
-    })
-    doc.fillColor(textColor)
-    doc.font(fontBold).fontSize(12).text(cleanValue, {
-      width: leftColumnWidth,
-    })
-    doc.moveDown(0.3)
+    doc.x = x
+    doc.y = y
   }
+  doc.on('pageAdded', continuationHeader)
+  try {
+    // --- Section 1: Tort ---
 
-  // --- Section 1: Tort ---
-  const tortSectionStartY = columnStartY
-
-  doc.font(fontBold).fontSize(13).text(removeDiacritics('Detalii tort:'), margins.left, doc.y, {
-    underline: true,
-    width: leftColumnWidth,
-  })
-  doc.moveDown(0.4)
-  if (orderCakes.length === 0) {
-    addField('Tort', 'NU ARE TORT')
-  } else {
-    orderCakes.forEach((cake, idx) => {
-      if (idx > 0) {
-        doc.moveDown(0.3)
-        doc.font(fontBold).fontSize(12).text(removeDiacritics(`Tort ${idx + 1}:`), margins.left, doc.y, {
-          width: leftColumnWidth,
-        })
-        doc.moveDown(0.2)
-      }
-      addField('Tip', cake.cakeType, { highlightColor: '#90EE90' })
-      addField(
-        'Greutate',
-        cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,
-        { highlightColor: '#90EE90' },
-      )
-      addField('Formă', cake.shape || undefined)
-      addField('Etaje', cake.floors || undefined)
-    })
-  }
-  
-  doc.moveDown(0.5)
-
-  // Decor Details - Only show when there is at least one cake
-  if (orderCakes.length > 0) {
-    doc.font(fontBold).fontSize(13).text(removeDiacritics('Detalii decor:'), margins.left, doc.y, {
+    doc.font(fontBold).fontSize(13).text(removeDiacritics('Detalii tort:'), margins.left, doc.y, {
       underline: true,
       width: leftColumnWidth,
     })
     doc.moveDown(0.4)
-    addField('Îmbrăcat în', order.coating)
-    if (order.colors.length > 0) {
-      addField('Culori', order.colors.join(', '))
+    if (orderCakes.length === 0) {
+      addField('Tort', 'NU ARE TORT')
+    } else {
+      orderCakes.forEach((cake, idx) => {
+        if (idx > 0) {
+          doc.moveDown(0.3)
+          doc.font(fontBold).fontSize(12).text(removeDiacritics(`Tort ${idx + 1}:`), margins.left, doc.y, {
+            width: leftColumnWidth,
+          })
+          doc.moveDown(0.2)
+        }
+        addField('Tip', cake.cakeType, { highlightColor: '#90EE90' })
+        addField(
+          'Greutate',
+          cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,
+          { highlightColor: '#90EE90' },
+        )
+        addField('Formă', cake.shape || undefined)
+        addField('Etaje', cake.floors || undefined)
+      })
     }
-    addField('Tip decor', order.decorType, { highlightColor: '#90EE90' })
-    addField('Detalii', order.decorDetails || undefined)
-    addField('Observații', order.observations || undefined)
+
     doc.moveDown(0.5)
-  }
 
-  // Order Details
-  doc.font(fontBold).fontSize(13).text(removeDiacritics('Detalii comanda:'), margins.left, doc.y, {
-    underline: true,
-    width: leftColumnWidth,
-  })
-  doc.moveDown(0.4)
-  addField('Comanda dată în', order.createdByUsername || undefined)
-  addField('Preluată de', order.staffName)
-  const createdAtFormatted = order.createdAt ? formatBucharestDateTimeRo(order.createdAt) : undefined
-  addField('Preluată pe', createdAtFormatted)
-  addField('Client', order.clientName)
-  addField('Telefon', formatPhoneDisplay(order.phoneNumber))
-  addField('Metodă', order.deliveryMethod === 'ridicare' ? 'Ridicare' : 'Livrare')
-  if (order.deliveryMethod === 'ridicare') {
-    addField('Locație', order.location || undefined)
-  } else if (order.deliveryMethod === 'livrare' && order.address) {
-    addField('Adresa', order.address)
-  }
-  const pickupDateValue = order.pickupDate ? formatBucharestDateRo(order.pickupDate) : undefined
-  const pickupTimeValue = order.pickupTime ? ` ora ${order.pickupTime}` : ''
-  const pickupDateHighlight = getDateHighlightColor(order.pickupDate)
-  addField(
-    'Data',
-    pickupDateValue ? pickupDateValue + pickupTimeValue : undefined,
-    pickupDateHighlight ? { highlightColor: pickupDateHighlight } : undefined
-  )
-  if (order.advance) addField('Avans', `${order.advance} RON`)
+    const addDecoration = (decoration: Pick<typeof order, 'coating' | 'colors' | 'decorType' | 'decorDetails' | 'observations'>) => {
+      addField('Îmbrăcat în', decoration.coating)
+      if (decoration.colors.length > 0) addField('Culori', decoration.colors.join(', '))
+      addField('Tip decor', decoration.decorType, { highlightColor: '#90EE90' })
+      addField('Detalii', decoration.decorDetails || undefined)
+      addField('Observații', decoration.observations || undefined)
+    }
 
-  const tortSectionLeftEndY = doc.y
-  const pageBottomY = doc.page.height - margins.bottom
-
-  // Cake photos span the full height of the right column.
-  // Render them first so they are always anchored to this page, regardless of
-  // how tall the left column grows.
-  await renderPhotoColumn(cakePhotos, tortSectionStartY, 'Poze tort:', {
-    bottomY: pageBottomY,
-  })
-
-  // --- Section 2: Alte produse (left column, below the order details) ---
-  const hasOtherProductsSection =
-    Boolean(order.otherProducts?.trim()) || otherProductPhotos.length > 0
-
-  // Reserve space at the bottom of the left column for the "ARE FOAIE DE ZAHAR" footer
-  let foaieFooterReserve = 0
-  if (foaieDeZaharPhoto) {
-    const footerTextHeight = doc
-      .font(fontBold)
-      .fontSize(12)
-      .heightOfString(removeDiacritics('ARE FOAIE DE ZAHAR'), { width: leftColumnWidth })
-    foaieFooterReserve = footerTextHeight + 8 /* footer padding */ + 12 /* gap */
-  }
-  const leftColumnBottomY = pageBottomY - foaieFooterReserve
-
-  if (hasOtherProductsSection) {
-    // Everything below is positioned with explicit Y coordinates and guarded so it
-    // can never spill onto a second page (which would scramble the layout).
-    let leftY = tortSectionLeftEndY + 12
-
-    const headingHeight = doc
-      .font(fontBold)
-      .fontSize(13)
-      .heightOfString(removeDiacritics('Alte produse:'), { width: leftColumnWidth })
-
-    // Only draw the section if at least the heading fits in the remaining space.
-    if (leftY + headingHeight <= leftColumnBottomY) {
-      doc.y = leftY
-      doc.font(fontBold).fontSize(13).text(removeDiacritics('Alte produse:'), margins.left, leftY, {
+    // Decor Details - Only show when there is at least one cake
+    if (orderCakes.length > 0) {
+      doc.font(fontBold).fontSize(13).text(removeDiacritics('Detalii decor:'), margins.left, doc.y, {
         underline: true,
         width: leftColumnWidth,
       })
       doc.moveDown(0.4)
-      leftY = doc.y
+      orderCakes.forEach((cake, index) => {
+        const number = splitCake ?? index + 1
+        if (orderCakes.length > 1) addField('Tort', String(number))
+        const decoration = getCakeDetails(cake.details).decoration ?? (number === 1 ? order : undefined)
+        if (decoration) addDecoration(decoration)
+        else addField('Decor', 'Nespecificat')
+      })
+      doc.moveDown(0.5)
+    }
 
-      if (order.otherProducts?.trim()) {
-        const fullText = `${removeDiacritics('Alte produse')}: ${removeDiacritics(order.otherProducts)}`
-        const textHeight = doc
-          .font(fontBold)
-          .fontSize(12)
-          .heightOfString(fullText, { width: leftColumnWidth })
-        // Only render the highlighted text line if it fits without paginating.
-        if (leftY + textHeight + 8 <= leftColumnBottomY) {
-          doc.y = leftY
-          addOtherProductsField(order.otherProducts)
-          leftY = doc.y
+    // Order Details
+    doc.font(fontBold).fontSize(13).text(removeDiacritics('Detalii comanda:'), margins.left, doc.y, {
+      underline: true,
+      width: leftColumnWidth,
+    })
+    doc.moveDown(0.4)
+    addField('Comanda dată în', order.createdByUsername || undefined)
+    addField('Preluată de', order.staffName)
+    const createdAtFormatted = order.createdAt ? formatBucharestDateTimeRo(order.createdAt) : undefined
+    addField('Preluată pe', createdAtFormatted)
+    addField('Client', order.clientName)
+    addField('Telefon', formatPhoneDisplay(order.phoneNumber))
+    addField('Metodă', order.deliveryMethod === 'ridicare' ? 'Ridicare' : 'Livrare')
+    if (order.deliveryMethod === 'ridicare') {
+      addField('Locație', order.location || undefined)
+    } else if (order.deliveryMethod === 'livrare' && order.address) {
+      addField('Adresa', order.address)
+    }
+    const pickupDateValue = order.pickupDate ? formatBucharestDateRo(order.pickupDate) : undefined
+    const pickupTimeValue = order.pickupTime ? ` ora ${order.pickupTime}` : ''
+    const pickupDateHighlight = getDateHighlightColor(order.pickupDate)
+    addField(
+      'Data',
+      pickupDateValue ? pickupDateValue + pickupTimeValue : undefined,
+      pickupDateHighlight ? { highlightColor: pickupDateHighlight } : undefined
+    )
+    if (order.advance) addField('Avans', `${order.advance} RON`)
+
+
+    if (order.otherProducts?.trim()) {
+      doc.moveDown(0.4)
+      addField('Alte produse', order.otherProducts, { highlightColor: '#FFFF00' })
+    }
+
+    if (otherProductPhotos.length) {
+      const minPhotoSpace = 26 + otherProductPhotos.length * 54
+      if (pageBottomY - doc.y - 6 < minPhotoSpace) doc.addPage()
+      await renderPhotoColumn(otherProductPhotos, doc.y + 6, 'Poze alte produse:', {
+        columnX: margins.left,
+        columnWidth: leftColumnWidth,
+        maxPhotos: otherProductPhotos.length,
+        bottomY: pageBottomY,
+      })
+    }
+
+    if (!photosFitOnFirstSheet) {
+      for (const group of photoGroups) {
+        for (let index = 0; index < group.photos.length; index += 3) {
+          doc.addPage()
+          await renderPhotoColumn(group.photos.slice(index, index + 3), doc.y, group.label, {
+            columnX: margins.left,
+            columnWidth: availableWidth,
+            bottomY: pageBottomY,
+          })
         }
       }
-
-      // Decide how many "alte produse" photos fit (max 2) in the remaining space.
-      const photosStartY = leftY + 6
-      const photoHeadingApprox = 21
-      const minImageHeight = 50
-      const photoGap = 4
-      const usableForImages = leftColumnBottomY - photosStartY - photoHeadingApprox
-      let leftMaxPhotos = 0
-      if (usableForImages >= minImageHeight) leftMaxPhotos = 1
-      if (usableForImages >= minImageHeight * 2 + photoGap) leftMaxPhotos = 2
-      leftMaxPhotos = Math.min(leftMaxPhotos, 2, otherProductPhotos.length)
-
-      if (leftMaxPhotos > 0) {
-        await renderPhotoColumn(otherProductPhotos, photosStartY, 'Poze alte produse:', {
-          columnX: margins.left,
-          columnWidth: leftColumnWidth,
-          maxPhotos: leftMaxPhotos,
-          bottomY: leftColumnBottomY,
-        })
-      }
     }
+  } finally {
+    doc.off('pageAdded', continuationHeader)
   }
 
-  // Add "ARE FOAIE DE ZAHAR" text at the very bottom of the page if photo exists
-  // This should be the last thing added to the PDF
-  if (foaieDeZaharPhoto) {
-    const cleanText = removeDiacritics('ARE FOAIE DE ZAHAR')
-    const x = margins.left
-    
-    // Calculate the height needed for the text
-    const textHeight = doc.font(fontBold).fontSize(12).heightOfString(cleanText, {
-      width: leftColumnWidth,
-    })
-    
-    // Add padding for the background
-    const padding = 4
-    const totalHeight = textHeight + padding * 2
-    
-    // Always place at the bottom of the page, above the bottom margin
-    // This ensures it's always at the end, regardless of content length
-    const finalY = doc.page.height - margins.bottom - totalHeight
-    
-    // Save graphics state
-    doc.save()
-    
-    // Draw yellow background rectangle
-    doc.rect(x - padding, finalY - padding, leftColumnWidth + padding * 2, totalHeight)
-    doc.fillAndStroke('#FFFF00', '#FFFF00')
-    
-    // Restore graphics state
-    doc.restore()
-    
-    // Now draw the red text on top
-    doc.fillColor('#FF0000')
-    doc.font(fontBold).fontSize(12).text(cleanText, x, finalY, {
-      width: leftColumnWidth,
-    })
-    doc.fillColor(textColor) // Reset to default text color
+  }
+
+  if (pastryOnly) {
+    await renderPage({ ...storedOrder, advance: null }, [])
+  } else if (splitDelivery) {
+    for (const [index, cake] of allCakes.entries()) {
+      if (index > 0) doc.addPage()
+      const { delivery } = getCakeDetails(cake.details)
+      const pageOrder = delivery ? { ...storedOrder, ...delivery, pickupDate: new Date(delivery.pickupDate) } : storedOrder
+      await renderPage(index === 0 ? pageOrder : { ...pageOrder, otherProducts: null, advance: null, tomorrowVerification: false }, [cake], index + 1)
+    }
+  } else {
+    await renderPage(storedOrder, allCakes)
   }
 
   doc.end()
@@ -725,14 +691,12 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     stream.on('error', (err) => reject(err))
   })
 
-    // Update order with PDF path
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { pdfPath: filepath },
-    })
+    if (persistPath) {
+      await prisma.order.update({ where: { id: orderId }, data: { pdfPath: filepath } })
+    }
 
     console.log(`PDF generated successfully: ${filepath}`)
-    return { filepath, orderNumber: order.orderNumber }
+    return { filepath, orderNumber: storedOrder.orderNumber, splitDelivery }
   } catch (error) {
     console.error('Error in generatePDF:', error)
     throw error

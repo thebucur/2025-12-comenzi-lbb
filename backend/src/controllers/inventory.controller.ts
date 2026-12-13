@@ -429,7 +429,9 @@ export const getUserInventories = async (req: Request, res: Response) => {
 }
 
 // Get inventory PDF
-export const getInventoryPDF = async (req: Request, res: Response) => {
+export const getInventoryPDF = (req: Request, res: Response) => serveInventoryPDF(req, res)
+
+export async function serveInventoryPDF(req: Request, res: Response, allowAnyOwner = false) {
   try {
     const { id } = req.params
 
@@ -437,7 +439,7 @@ export const getInventoryPDF = async (req: Request, res: Response) => {
       where: { id },
     })
 
-    if (!inventory || !inventory.pdfPath) {
+    if (!inventory?.pdfPath || (!allowAnyOwner && inventory.userId !== req.user?.id)) {
       return res.status(404).json({ error: 'PDF not found' })
     }
 

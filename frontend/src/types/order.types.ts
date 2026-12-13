@@ -34,6 +34,27 @@ export type Coating = 'GLAZURĂ' | 'FRIȘCĂ' | 'CREMĂ' | 'NAKED' | 'DOAR CAPAC
 
 export type DecorType = string
 
+export type CakeDecoration = {
+  coating: string | null
+  colors: string[]
+  decorType: string | null
+  decorDetails: string | null
+  observations: string | null
+}
+
+export interface CakeDelivery {
+  deliveryMethod: DeliveryMethod
+  location: string | null
+  address: string | null
+  pickupDate: string
+  pickupTime: string | null
+}
+
+export interface CakeDetails {
+  decoration?: CakeDecoration
+  delivery?: CakeDelivery
+}
+
 /** Single cake on the order. Local `id` is for React keys only. */
 export interface OrderCake {
   id: string
@@ -43,6 +64,9 @@ export interface OrderCake {
   customWeight: string
   shape: Shape | string | null
   floors: Floors | string | null
+  details?: CakeDetails
+  photos?: string[]
+  foaieDeZaharPhoto?: string | null
 }
 
 export interface Order {
@@ -83,7 +107,7 @@ export interface Order {
 
 export interface OrderContextType {
   order: Order
-  updateOrder: (updates: Partial<Order>) => void
+  updateOrder: (updates: Partial<Order> | ((previous: Order) => Partial<Order> | undefined)) => void
   resetOrder: () => void
   validateStep: (step: number) => boolean
 }

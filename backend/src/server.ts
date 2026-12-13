@@ -6,6 +6,10 @@ import { PrismaClient } from '@prisma/client'
 import bcrypt from 'bcrypt'
 import prisma from './lib/prisma'
 import ordersRoutes from './routes/orders.routes'
+import cozonacOrdersRoutes from './routes/cozonac-orders.routes'
+import cozonacOperationsRoutes from './routes/cozonac-operations.routes'
+import cozonacReportsRoutes from './routes/cozonac-reports.routes'
+import { authenticateOrderEditor } from './middleware/order-edit-session'
 import uploadRoutes from './routes/upload.routes'
 import reportsRoutes from './routes/reports.routes'
 import adminRoutes from './routes/admin.routes'
@@ -62,32 +66,14 @@ async function seedDatabase() {
     const adminPassword = await bcrypt.hash('0000', 10)
     const adminUser = await prisma.user.upsert({
       where: { username: 'admin' },
-      update: {
-        password: adminPassword, // Update password in case it was changed
-      },
+      update: {},
       create: {
         username: 'admin',
         password: adminPassword,
       },
     })
 
-    // Verify the admin user was created/updated
-    const verifyUser = await prisma.user.findUnique({
-      where: { username: 'admin' },
-    })
-
-    if (!verifyUser) {
-      throw new Error('Failed to create admin user - user not found after creation')
-    }
-
-    // Verify password can be compared
-    const passwordValid = await bcrypt.compare('0000', verifyUser.password)
-    if (!passwordValid) {
-      throw new Error('Failed to verify admin password - password comparison failed')
-    }
-
-    console.log('✅ Admin user verified: username=admin, password=0000')
-    console.log(`✅ Admin user ID: ${verifyUser.id}`)
+    console.log(`✅ Admin user ID: ${adminUser.id}`)
 
     // Seed default location users with staff names as sub-categories
     const DEFAULT_STAFF_NAMES = ['ALINA', 'DANA', 'MIRELA', 'LIVIA']
@@ -301,9 +287,9 @@ app.use(cors({
     }
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
-  exposedHeaders: ['Content-Length', 'X-Foo', 'X-Bar'],
+  exposedHeaders: ['Content-Length', 'Content-Disposition', 'X-Foo', 'X-Bar'],
   maxAge: 86400, // 24 hours
 }))
 
@@ -381,6 +367,7 @@ app.get('/api/version', (_req, res) => {
 
 // Routes
 app.use('/api/orders', ordersRoutes)
+app.use('/api/cozonaci', authenticateOrderEditor, cozonacOrdersRoutes, cozonacOperationsRoutes, cozonacReportsRoutes)
 app.use('/api/upload', uploadRoutes)
 app.use('/api/reports', reportsRoutes)
 app.use('/api/admin', adminRoutes)

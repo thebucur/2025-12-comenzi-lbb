@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { authenticate } from '../middleware/auth.middleware'
+import { authenticateOrderEditor, requireOrderAdmin } from '../middleware/order-edit-session'
 import { 
   getTodayInventory,
   saveInventory,
@@ -7,26 +8,23 @@ import {
   getInventoriesByDate,
   getInventoryById,
   getInventoryPDF,
+  serveInventoryPDF,
   generateInventoryPDF,
   getUserInventories
 } from '../controllers/inventory.controller'
 
 const router = Router()
 
-// Protect all inventory routes with authentication
-router.use(authenticate)
+router.get('/today', authenticate, getTodayInventory)
+router.get('/my-inventories', authenticate, getUserInventories)
+router.post('/', authenticate, saveInventory)
+router.post('/submit', authenticate, submitInventory)
+router.get('/pdf/:id', authenticate, getInventoryPDF)
 
-// User routes
-router.get('/today', getTodayInventory)
-router.get('/my-inventories', getUserInventories)
-router.post('/', saveInventory)
-router.post('/submit', submitInventory)
-
-// Admin routes
-router.get('/admin/by-date', getInventoriesByDate)
-router.post('/:id/generate-pdf', generateInventoryPDF)
-router.get('/pdf/:id', getInventoryPDF)
-router.get('/:id', getInventoryById)
+router.get('/admin/by-date', authenticateOrderEditor, requireOrderAdmin, getInventoriesByDate)
+router.get('/admin/pdf/:id', authenticateOrderEditor, requireOrderAdmin, (req, res) => serveInventoryPDF(req, res, true))
+router.post('/:id/generate-pdf', authenticateOrderEditor, requireOrderAdmin, generateInventoryPDF)
+router.get('/:id', authenticateOrderEditor, requireOrderAdmin, getInventoryById)
 
 export default router
 

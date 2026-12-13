@@ -1,5 +1,5 @@
 import multer from 'multer'
-import { Request } from 'express'
+import { Request, type RequestHandler } from 'express'
 
 // Use memory storage for Railway (files will be uploaded to cloud storage)
 const storage = multer.memoryStorage()
@@ -31,6 +31,24 @@ export const uploadPhotos = upload.fields([
 
 // Fallback to accept anything (kept for compatibility)
 export const uploadAny = upload.any()
+
+const orderPhotoUpload = multer({
+  storage,
+  fileFilter,
+  limits: { fileSize: 5 * 1024 * 1024, files: 12, fields: 1, fieldSize: 1024 * 1024 },
+}).any()
+
+export const uploadOrderPhotos: RequestHandler = (req, res, next) => {
+  orderPhotoUpload(req, res, (error?: unknown) => {
+    if (!error) return next()
+    const isFileSize = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE'
+    const isFileCount = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_COUNT'
+    return res.status(isFileSize ? 413 : 400).json({
+      error: isFileSize ? 'Fiecare imagine poate avea maximum 5 MB.' : isFileCount
+        ? 'Poți adăuga cel mult 12 imagini la o salvare.' : 'Încarcă doar fișiere imagine valide.',
+    })
+  })
+}
 
 const audioFilter = (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   if (file.mimetype.startsWith('audio/') || file.mimetype === 'application/ogg') {

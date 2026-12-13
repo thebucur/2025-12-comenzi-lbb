@@ -6,6 +6,7 @@ import Screen2Sortiment from './screens/Screen2Sortiment'
 import Screen3Decor from './screens/Screen3Decor'
 import Screen4Finalizare from './screens/Screen4Finalizare'
 import { useOrder } from '../context/OrderContext'
+import { isCakeStarted } from '../utils/cakeOrder'
 
 type WizardProps = {
   onLogout?: () => void
@@ -14,20 +15,24 @@ type WizardProps = {
 function Wizard({ onLogout }: WizardProps) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialStep = parseInt(searchParams.get('step') || '1')
-  const [currentStep, setCurrentStep] = useState(initialStep)
+  const requestedStep = Number(searchParams.get('step'))
+  const currentStep = [2, 3, 4].includes(requestedStep) ? requestedStep : 1
   const isEditingFromReview = searchParams.get('edit') === '1'
+  const flow = searchParams.get('flow')
+  const onOrderMenu = currentStep === 1 && !isEditingFromReview && !flow
+  const canGoBack = currentStep > 1 || !onOrderMenu && !isEditingFromReview
   const { validateStep, order, resetOrder, updateOrder } = useOrder()
+  const requestedCake = searchParams.get('cake')
+  const selectedAdditionalCake = order.cakes.filter(isCakeStarted).slice(1).find(cake => cake.id === requestedCake)
+  const orderStepIsValid = (step: number) => step === 3 && selectedAdditionalCake
+    ? Boolean(selectedAdditionalCake.details?.decoration?.coating && selectedAdditionalCake.details.decoration.decorType)
+    : validateStep(step)
+  const reviewActionLabel = currentStep === 2 && requestedCake && !orderStepIsValid(3) ? 'Continuă la decor' : 'GATA!'
   const username = localStorage.getItem('authToken')
+  const isLocalTest = import.meta.env.DEV && window.location.hostname === '127.0.0.1' &&
+    (username === 'TEST-LOCAL' || sessionStorage.getItem('lbbLocalTestUser') === username && Boolean(username))
   const [showResetModal, setShowResetModal] = useState(false)
   const topSectionRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    const stepParam = searchParams.get('step')
-    if (stepParam) {
-      setCurrentStep(parseInt(stepParam))
-    }
-  }, [searchParams])
 
   // Scroll to top when step changes (so each new panel starts at the top)
   useEffect(() => {
@@ -36,11 +41,19 @@ function Wizard({ onLogout }: WizardProps) {
     }
     // Run after paint so new panel content is rendered
     requestAnimationFrame(() => requestAnimationFrame(scrollToTop))
-  }, [currentStep])
+  }, [currentStep, onOrderMenu])
 
   const hasAnyCake = order.cakes.some(
     (c) => c.cakeType || c.weight || c.customWeight?.trim() || c.shape || c.floors,
   )
+
+  const stepParams = (step: number): Record<string, string> => ({
+    step: String(step),
+    ...(flow ? { flow } : {}),
+    ...(flow === 'other' && step === 2 ? { tab: 'alte-produse' } : {}),
+    ...(isEditingFromReview ? { edit: '1' } : {}),
+    ...(requestedCake && (step === 2 || step === 3) ? { cake: requestedCake } : {}),
+  })
 
   const handleNext = () => {
     if (validateStep(currentStep) && currentStep < 4) {
@@ -49,47 +62,36 @@ function Wizard({ onLogout }: WizardProps) {
       if (currentStep === 2 && !hasAnyCake) {
         newStep = 4 // Skip to finalization
       }
-      setCurrentStep(newStep)
-      setSearchParams(
-        isEditingFromReview
-          ? { step: newStep.toString(), edit: '1' }
-          : { step: newStep.toString() }
-      )
+      setSearchParams(stepParams(newStep))
     }
   }
 
   const handlePrevious = () => {
+    if (currentStep === 1 && canGoBack) {
+      setSearchParams({})
+      return
+    }
     if (currentStep > 1) {
       // Skip step 3 (decoration) when going back if there are no cakes
       let newStep = currentStep - 1
       if (currentStep === 4 && !hasAnyCake) {
         newStep = 2 // Skip back to produse
       }
-      setCurrentStep(newStep)
-      setSearchParams(
-        isEditingFromReview
-          ? { step: newStep.toString(), edit: '1' }
-          : { step: newStep.toString() }
-      )
+      setSearchParams(stepParams(newStep))
     }
   }
 
   const handleStepClick = (step: number) => {
     if (step <= currentStep) {
-      setCurrentStep(step)
-      setSearchParams(
-        isEditingFromReview
-          ? { step: step.toString(), edit: '1' }
-          : { step: step.toString() }
-      )
+      setSearchParams(stepParams(step))
     }
   }
 
   const handleFinishEdit = () => {
-    if (validateStep(currentStep)) {
-      setCurrentStep(4)
-      setSearchParams({ step: '4' })
-    }
+    if (!orderStepIsValid(currentStep)) return
+    const needsDecoration = currentStep === 2 && !orderStepIsValid(3)
+    if (needsDecoration) setSearchParams({ step: '3', edit: '1', ...(requestedCake ? { cake: requestedCake } : {}) })
+    else setSearchParams({ step: '4' })
   }
 
   const handleLogout = (e?: React.MouseEvent) => {
@@ -111,6 +113,11 @@ function Wizard({ onLogout }: WizardProps) {
     setShowResetModal(true)
   }
 
+  const openOrder = (type: 'cake' | 'other') => {
+    updateOrder({ deliveryMethod: type === 'other' ? 'ridicare' : null, location: null })
+    setSearchParams({ step: '1', flow: type })
+  }
+
   const handleConfirmReset = () => {
     // Clear the upload session ID to stop photo polling
     localStorage.removeItem('currentUploadSession')
@@ -125,8 +132,7 @@ function Wizard({ onLogout }: WizardProps) {
     resetOrder()
     
     // Navigate back to step 1
-    setCurrentStep(1)
-    setSearchParams({ step: '1' })
+    setSearchParams({})
     setShowResetModal(false)
   }
 
@@ -140,15 +146,41 @@ function Wizard({ onLogout }: WizardProps) {
       <div className="absolute bottom-20 left-20 w-80 h-80 bg-accent-pink/10 rounded-full blur-3xl animate-float" style={{ animationDelay: '2s' }}></div>
       
       <div ref={topSectionRef} className="container mx-auto px-4 py-8 relative z-10">
-        <ProgressStepper 
+        <nav aria-label="Comenzi și dashboard" className="mb-5 flex flex-wrap gap-2">
+          <button type="button" className="btn-neumorphic rounded-xl px-4 py-3 text-sm font-bold text-secondary" onClick={() => navigate('/cozonaci')}>Dashboard</button>
+          {(username?.toLowerCase() === 'admin' || isLocalTest) && (
+            <a href="/admin/operatiuni?tab=cozonaci#cozonac-dispatch" className="btn-neumorphic rounded-xl px-4 py-3 text-sm font-bold text-secondary">
+              {isLocalTest ? 'Dashboard admin de test' : 'Dashboard admin'}
+            </a>
+          )}
+        </nav>
+        {!onOrderMenu && <ProgressStepper
           currentStep={currentStep} 
           onStepClick={handleStepClick}
-        />
+        />}
 
         <div className="mt-8">
-          {currentStep === 1 && <Screen1Ridicare />}
+          {onOrderMenu && (
+            <section className="mx-auto max-w-6xl" aria-labelledby="order-menu-title">
+              <h2 id="order-menu-title" className="mb-8 text-center text-4xl font-bold text-gradient">Comandă nouă</h2>
+              <div className="grid gap-4 md:grid-cols-3 md:gap-6">
+                {[
+                  { label: 'Tort', icon: '🎂', action: () => openOrder('cake') },
+                  { label: 'Alte produse', icon: '🍰', action: () => openOrder('other') },
+                  { label: 'Cozonaci de Crăciun', icon: '🎄', action: () => navigate('/cozonaci?new=1') },
+                ].map(({ label, icon, action }) => (
+                  <button key={label} type="button" onClick={action}
+                    className="btn-neumorphic rounded-3xl p-8 text-secondary transition-all duration-300 hover:scale-102">
+                    <span className="mb-3 block text-4xl" aria-hidden="true">{icon}</span>
+                    <span className="block text-xl font-bold">{label}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {currentStep === 1 && !onOrderMenu && <Screen1Ridicare defaultToPickup={flow === 'other'} />}
           {currentStep === 2 && <Screen2Sortiment />}
-          {currentStep === 3 && <Screen3Decor />}
+          {currentStep === 3 && <Screen3Decor key={requestedCake ?? 'first-cake'} cake={selectedAdditionalCake} />}
           {currentStep === 4 && <Screen4Finalizare />}
         </div>
         
@@ -159,9 +191,10 @@ function Wizard({ onLogout }: WizardProps) {
             {/* Back button - desktop */}
             <button
               onClick={handlePrevious}
-              disabled={currentStep === 1}
+              hidden={onOrderMenu}
+              disabled={!canGoBack}
               className={`flex items-center gap-2 px-8 py-4 rounded-2xl font-bold text-lg transition-all duration-300 ${
-                currentStep === 1
+                !canGoBack
                   ? 'bg-gray-300 text-gray-400 cursor-not-allowed shadow-neumorphic-inset'
                   : 'btn-neumorphic text-secondary hover:scale-105'
               }`}
@@ -213,16 +246,16 @@ function Wizard({ onLogout }: WizardProps) {
             {isEditingFromReview && currentStep !== 4 ? (
               <button
                 onClick={handleFinishEdit}
-                disabled={!validateStep(currentStep)}
+                disabled={!orderStepIsValid(currentStep)}
                 className={`px-12 py-5 rounded-2xl font-bold text-2xl transition-all duration-300 ${
-                  validateStep(currentStep)
+                  orderStepIsValid(currentStep)
                     ? 'btn-active hover:scale-105 shadow-glow-purple'
                     : 'bg-gray-300 text-gray-400 cursor-not-allowed shadow-neumorphic-inset'
                 }`}
               >
-                GATA!
+                {reviewActionLabel}
               </button>
-            ) : currentStep < 4 ? (
+            ) : currentStep < 4 && !onOrderMenu ? (
               <button
                 onClick={handleNext}
                 disabled={!validateStep(currentStep)}
@@ -259,12 +292,12 @@ function Wizard({ onLogout }: WizardProps) {
           {/* Mobile Layout */}
           <div className="md:hidden mt-12 space-y-4">
             {/* Row 1: Previous and Next buttons */}
-            <div className="flex justify-between items-center gap-4">
+            {!onOrderMenu && <div className="flex justify-between items-center gap-4">
               <button
                 onClick={handlePrevious}
-                disabled={currentStep === 1}
+                disabled={!canGoBack}
                 className={`flex items-center gap-2 px-6 py-3 rounded-2xl font-bold text-base transition-all duration-300 flex-1 ${
-                  currentStep === 1
+                  !canGoBack
                     ? 'bg-gray-300 text-gray-400 cursor-not-allowed shadow-neumorphic-inset'
                     : 'btn-neumorphic text-secondary hover:scale-105'
                 }`}
@@ -278,14 +311,14 @@ function Wizard({ onLogout }: WizardProps) {
               {isEditingFromReview && currentStep !== 4 ? (
                 <button
                   onClick={handleFinishEdit}
-                  disabled={!validateStep(currentStep)}
+                  disabled={!orderStepIsValid(currentStep)}
                   className={`px-6 py-3 rounded-2xl font-bold text-base transition-all duration-300 flex-1 ${
-                    validateStep(currentStep)
+                    orderStepIsValid(currentStep)
                       ? 'btn-active hover:scale-105 shadow-glow-purple'
                       : 'bg-gray-300 text-gray-400 cursor-not-allowed shadow-neumorphic-inset'
                   }`}
                 >
-                  GATA!
+                  {reviewActionLabel}
                 </button>
               ) : currentStep < 4 ? (
                 <button
@@ -305,7 +338,7 @@ function Wizard({ onLogout }: WizardProps) {
               ) : (
                 <div className="flex-1"></div>
               )}
-            </div>
+            </div>}
 
             {/* Row 2: Inventory, Delete, History buttons */}
             {username && (

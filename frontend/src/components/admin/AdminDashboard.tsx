@@ -2,11 +2,13 @@ import axios from 'axios'
 import { useEffect, useState, useRef, useMemo, Fragment } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import JSZip from 'jszip'
-import api from '../../services/api'
+import api, { orderEditingNotice } from '../../services/api'
 import { getInventoriesByDate } from '../../services/inventory.api'
 import { getDateRecencyClass } from '../../utils/dateRecency'
 import { getTodayString, formatBucharestDate, formatBucharestDateTime, formatBucharestTime, toBucharestDateString } from '../../utils/date'
 import { formatPhoneDisplay } from '../../utils/phone'
+import { groupOrderPhotos } from '../../utils/cakeOrder'
+import { defaultPickupLocations } from '../../hooks/usePickupLocations'
 import InventoryProductsManager from './InventoryProductsManager'
 import ReportsView from './ReportsView'
 
@@ -45,6 +47,8 @@ interface Photo {
   url: string
   path: string | null
   isFoaieDeZahar: boolean
+  isOtherProducts?: boolean
+  cakeKey?: string | null
   createdAt: string
 }
 
@@ -73,6 +77,7 @@ interface Order {
     customWeight: string | null
     shape: string | null
     floors: string | null
+    photoKey?: string | null
   }>
   otherProducts?: string | null
   decorType?: string | null
@@ -535,6 +540,7 @@ function SortimentDecorManager({ category, configs, defaultItems, onRefresh }: S
 }
 
 function AdminDashboard() {
+  const editingNotice = orderEditingNotice(true)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const tabFromUrl = searchParams.get('tab') as 'orders' | 'users' | 'globalConfig' | 'inventory' | 'inventoryProducts' | 'reports' | null
@@ -594,6 +600,8 @@ function AdminDashboard() {
 
   const handleAdminLogout = () => {
     localStorage.removeItem('adminAuthToken')
+    localStorage.removeItem('adminOrderEditToken')
+    localStorage.removeItem('adminOrderEditing')
     window.dispatchEvent(new Event('adminAuthChange'))
     navigate('/', { replace: true })
   }
@@ -714,10 +722,11 @@ function AdminDashboard() {
     return suggestions.slice(0, 8)
   }, [orders, searchQuery])
 
-  const handleDownloadFoaieDeZahar = async (orderId: string, orderNumber: number) => {
+  const handleDownloadFoaieDeZahar = async (orderId: string, orderNumber: number, photoId: string) => {
     try {
       const response = await api.get(`/admin/orders/${orderId}/foaie-de-zahar`, {
         responseType: 'blob',
+        params: { photoId },
       })
       
       // Check if response is actually a blob or an error JSON
@@ -1216,6 +1225,7 @@ function AdminDashboard() {
       
       <div className="container mx-auto px-4 pt-4 pb-8 relative z-10">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-4 sm:mb-6 gap-4">
+          <Link to="/operatiuni" className="btn-active rounded-xl px-4 py-3 text-sm font-bold">Dashboard</Link>
           <button
             onClick={handleAdminLogout}
             className="hidden md:flex btn-neumorphic px-4 py-2 sm:px-6 sm:py-3 rounded-xl sm:rounded-2xl font-bold text-sm sm:text-base text-secondary hover:scale-105 transition-all duration-300 ml-auto"
@@ -1311,6 +1321,7 @@ function AdminDashboard() {
         {/* Orders Tab */}
         {activeTab === 'orders' && (
           <div className="space-y-6">
+            {editingNotice && <p role="status" className="rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
             {/* Download Button */}
             {orders.length > 0 && (
               <div className="card-neumorphic flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -1524,8 +1535,11 @@ function AdminDashboard() {
                               : '-'
                             const createdDateClass = getDateRecencyClass(order.createdAt)
                             
-                            // Check if any photo has isFoaieDeZahar set to true (explicitly check for true)
-                            const hasFoaieDeZahar = order.photos?.some(photo => photo.isFoaieDeZahar === true) || false
+                            const { byCake, unassigned } = groupOrderPhotos(order.cakes ?? [], order.photos?.filter(photo => photo.isFoaieDeZahar) ?? [])
+                            const sugarSheets = [
+                              ...byCake.flatMap((photos, index) => photos.map(photo => ({ photo, cakeNumber: index + 1 }))),
+                              ...unassigned.map(photo => ({ photo, cakeNumber: null })),
+                            ]
                             
                             return (
                               <tr key={order.id} className="hover:bg-primary/30 transition-colors">
@@ -1560,15 +1574,16 @@ function AdminDashboard() {
                                     >
                                       Vezi
                                     </Link>
-                                    {hasFoaieDeZahar && (
+                                    {sugarSheets.map(({ photo, cakeNumber }) => (
                                       <button
-                                        onClick={() => handleDownloadFoaieDeZahar(order.id, order.orderNumber)}
+                                        key={photo.id}
+                                        onClick={() => handleDownloadFoaieDeZahar(order.id, order.orderNumber, photo.id)}
                                         className="bg-yellow-500/20 border border-yellow-500/50 px-1.5 py-1 sm:px-2 sm:py-1 rounded-lg text-xs font-bold hover:scale-105 transition-all text-yellow-600"
-                                        title="Descarcă foaie de zahar"
+                                        aria-label={`Descarcă foaia de zahăr${cakeNumber ? ` pentru tortul ${cakeNumber}` : ' fără tort asociat'}`}
                                       >
-                                        📄
+                                        📄 {cakeNumber}
                                       </button>
-                                    )}
+                                    ))}
                                   </div>
                                 </td>
                               </tr>
@@ -1924,7 +1939,7 @@ function AdminDashboard() {
                   category="pickupLocations"
                   configs={globalConfigs.filter((c) => c.category === 'pickupLocations')}
                   defaultItems={{
-                    locations: ['TIMKEN', 'WINMARKT', 'AFI PLOIESTI', 'REPUBLICII', 'CARAIMAN'],
+                    locations: defaultPickupLocations,
                   }}
                   onRefresh={fetchGlobalConfigs}
                 />

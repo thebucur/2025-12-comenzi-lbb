@@ -1,9 +1,10 @@
 import { Request, Response } from 'express'
 import prisma from '../lib/prisma'
-import { linkSessionToOrder, sessionHasOtherProductPhotos } from './upload.controller'
+import { linkSessionToOrder, PhotoSessionConflict, sessionHasOtherProductPhotos } from './upload.controller'
 import type { AuthRequest } from '../middleware/auth.middleware'
 import { getBucharestTodayString } from '../utils/date'
 import { normalizePhoneDigits, isValidTenDigitPhone } from '../utils/phone'
+import { InvalidCakeDetails, normalizeCakeDetails, type CakeDetails } from '../utils/cakeDetails'
 
 interface IncomingCake {
   cakeType?: string | null
@@ -12,6 +13,8 @@ interface IncomingCake {
   shape?: string | null
   floors?: string | null
   position?: number
+  details?: CakeDetails
+  photoKey?: string
 }
 
 const REQUIRED_FIELD_LABELS: Record<string, string> = {
@@ -31,6 +34,9 @@ function normalizeCakeFields(v: Record<string, unknown>, position: number): Inco
   const shape = v.shape != null && String(v.shape).trim() !== '' ? String(v.shape) : null
   const floors = v.floors != null && String(v.floors).trim() !== '' ? String(v.floors) : null
   if (!cakeType && !weight && !customWeight && !shape && !floors) return null
+  if (v.photoKey != null && (typeof v.photoKey !== 'string' || !/^[\da-f-]{36}$/i.test(v.photoKey))) {
+    throw new InvalidCakeDetails(`Sesiune foto invalidă pentru tortul ${position}.`)
+  }
   return {
     cakeType,
     weight,
@@ -38,6 +44,8 @@ function normalizeCakeFields(v: Record<string, unknown>, position: number): Inco
     shape,
     floors,
     position: typeof v.position === 'number' ? v.position : position,
+    details: normalizeCakeDetails(v.details, position),
+    photoKey: typeof v.photoKey === 'string' ? v.photoKey : undefined,
   }
 }
 
@@ -68,9 +76,11 @@ export const createOrder = async (req: Request, res: Response) => {
   try {
     const orderData = req.body
     
-    console.log('Received order data:', JSON.stringify(orderData, null, 2))
-
     const cakes = normalizeCakes(orderData as Record<string, unknown>)
+    const cakePhotoKeys = cakes.flatMap(cake => cake.photoKey ? [cake.photoKey] : [])
+    if (new Set(cakePhotoKeys).size !== cakePhotoKeys.length || cakePhotoKeys.includes(orderData.uploadSessionId)) {
+      return res.status(400).json({ error: 'Fiecare tort trebuie să aibă propria sesiune foto.' })
+    }
     const hasAnyCake = cakes.length > 0
 
     // Validate required fields
@@ -101,7 +111,6 @@ export const createOrder = async (req: Request, res: Response) => {
 
     if (missingFields.length > 0) {
       console.error('Missing required fields:', missingFields)
-      console.error('Order data received:', JSON.stringify(orderData, null, 2))
       const missingLabels = missingFields.map((f) => REQUIRED_FIELD_LABELS[f] ?? f)
       return res.status(400).json({
         error: 'Missing required fields',
@@ -155,60 +164,29 @@ export const createOrder = async (req: Request, res: Response) => {
         message: 'Data ridicării nu poate fi în trecut.',
       })
     }
-
-    // Idempotency: if this key was already used, return the existing order
-    const idempotencyKey = orderData.idempotencyKey ? String(orderData.idempotencyKey).trim() : null
-    if (idempotencyKey) {
-      const existing = await prisma.order.findUnique({
-        where: { idempotencyKey },
-        include: {
-          photos: {
-            select: { id: true, url: true, path: true, isFoaieDeZahar: true, createdAt: true },
-          },
-          cakes: { orderBy: { position: 'asc' } },
-        },
-      })
-      if (existing) {
-        console.log(`[createOrder] Idempotency hit – returning existing order #${existing.orderNumber} for key ${idempotencyKey}`)
-        return res.status(201).json({ ...existing, orderNumber: existing.orderNumber })
-      }
+    if (cakes.some(cake => cake.details?.delivery && cake.details.delivery.pickupDate < todayStr)) {
+      return res.status(400).json({ error: 'Data livrării pentru un tort nu poate fi în trecut.' })
     }
 
-    // Atomically reserve the next order number in a transaction to avoid duplicates
-    console.log('Reserving next order number...')
-    const { orderNumber, orderId } = await prisma.$transaction(async (tx) => {
-      // Ensure we have a single canonical counter row and sync it with existing orders
-      let nextOrderNumber: number
+    const idempotencyKey = orderData.idempotencyKey ? String(orderData.idempotencyKey).trim() : null
+    const photoSessions = [...cakePhotoKeys, ...(orderData.uploadSessionId ? [String(orderData.uploadSessionId)] : [])].sort()
+    const withPhotos = { photos: true, cakes: { orderBy: { position: 'asc' as const } } }
 
-      const [existingCounter, orderMax] = await Promise.all([
-        tx.orderCounter.findUnique({ where: { id: 'global-counter' } }),
-        tx.order.aggregate({ _max: { orderNumber: true } }),
-      ])
-
-      const highestOrderNumber = orderMax._max.orderNumber ?? 0
-
-      if (existingCounter) {
-        const base = Math.max(existingCounter.lastOrder, highestOrderNumber)
-        const updated = await tx.orderCounter.update({
-          where: { id: 'global-counter' },
-          data: { lastOrder: base + 1 },
-        })
-        nextOrderNumber = updated.lastOrder
-      } else {
-        // If the canonical row is missing, initialize it using the max of existing counters or orders
-        const counterMax = await tx.orderCounter.aggregate({ _max: { lastOrder: true } })
-        const lastUsed = Math.max(
-          counterMax._max.lastOrder ?? 0,
-          highestOrderNumber,
-        )
-
-        const created = await tx.orderCounter.create({
-          data: { id: 'global-counter', lastOrder: lastUsed + 1 },
-        })
-        nextOrderNumber = created.lastOrder
+    const orderWithPhotos = await prisma.$transaction(async tx => {
+      // Serialize order number assignment and check retries after taking the counter lock.
+      await tx.orderCounter.createMany({ data: { id: 'global-counter', lastOrder: 0 }, skipDuplicates: true })
+      const counter = await tx.orderCounter.update({ where: { id: 'global-counter' }, data: { lastOrder: { increment: 0 } } })
+      if (idempotencyKey) {
+        const existing = await tx.order.findUnique({ where: { idempotencyKey }, include: withPhotos })
+        if (existing) return existing
       }
 
-      console.log(`Reserved order number: ${nextOrderNumber}`)
+      const [orderMax, counterMax] = await Promise.all([
+        tx.order.aggregate({ _max: { orderNumber: true } }),
+        tx.orderCounter.aggregate({ _max: { lastOrder: true } }),
+      ])
+      const nextOrderNumber = Math.max(counter.lastOrder, orderMax._max.orderNumber ?? 0, counterMax._max.lastOrder ?? 0) + 1
+      await tx.orderCounter.update({ where: { id: 'global-counter' }, data: { lastOrder: nextOrderNumber } })
 
       // Prepare order data for creation
       const createdByUsername = orderData.createdByUsername ? String(orderData.createdByUsername).trim() : null
@@ -249,54 +227,23 @@ export const createOrder = async (req: Request, res: Response) => {
                   customWeight: c.customWeight,
                   shape: c.shape,
                   floors: c.floors,
+                  details: c.details,
+                  photoKey: c.photoKey,
                 })),
               }
             : undefined,
         },
-        include: { photos: true, cakes: { orderBy: { position: 'asc' } } },
+        select: { id: true },
       })
 
-      return { 
-        orderNumber: createdOrder.orderNumber, 
-        orderId: createdOrder.id,
-      }
-    })
+      for (const sessionId of photoSessions) await linkSessionToOrder(tx, sessionId, createdOrder.id)
+      return tx.order.findUniqueOrThrow({ where: { id: createdOrder.id }, include: withPhotos })
+    }, { maxWait: 5000, timeout: 15000 })
 
-    console.log('Order created successfully with number:', orderNumber)
-
-    // Link any pending photo uploads to this order
-    if (orderData.uploadSessionId) {
-      try {
-        console.log('Linking photos from session:', orderData.uploadSessionId)
-        await linkSessionToOrder(orderData.uploadSessionId, orderId)
-        console.log('Photos linked successfully')
-      } catch (linkError) {
-        console.error('Error linking photos to order:', linkError)
-        // Don't fail the order creation if photo linking fails
-      }
-    }
-
-    // Fetch order with photos to return complete data
-    console.log('Fetching order with photos...')
-    const orderWithPhotos = await prisma.order.findUnique({
-      where: { orderNumber },
-      include: { 
-        photos: {
-          select: {
-            id: true,
-            url: true,
-            path: true,
-            isFoaieDeZahar: true,
-            createdAt: true,
-          },
-        },
-        cakes: { orderBy: { position: 'asc' } },
-      },
-    })
-
-    console.log(`Order created successfully: ${orderNumber} with ${orderWithPhotos?.photos?.length || 0} photos`)
-    res.status(201).json({ ...orderWithPhotos, orderNumber })
+    res.status(201).json(orderWithPhotos)
   } catch (error: any) {
+    if (error instanceof InvalidCakeDetails) return res.status(400).json({ error: error.message })
+    if (error instanceof PhotoSessionConflict) return res.status(409).json({ error: error.message })
     console.error('Error creating order:', error)
     console.error('Error stack:', error.stack)
     console.error('Error code:', error.code)
@@ -348,7 +295,7 @@ export const createOrder = async (req: Request, res: Response) => {
     const errorMessage = error.message || 'Failed to create order'
     console.error('Returning error response:', errorMessage)
     res.status(500).json({
-      error: 'Failed to create order',
+      error: 'Comanda nu a putut fi salvată. Încearcă din nou.',
       message: errorMessage,
       code: error.code,
       details: process.env.NODE_ENV === 'development' ? {
@@ -399,6 +346,8 @@ export const listOrders = async (req: Request, res: Response) => {
             url: true,
             path: true,
             isFoaieDeZahar: true,
+            isOtherProducts: true,
+            cakeKey: true,
             createdAt: true,
           },
         },

@@ -1,6 +1,36 @@
-import type { CakeType, Floors, Order, OrderCake, Shape, Weight } from '../types/order.types'
+import type { CakeDecoration, CakeType, Floors, Order, OrderCake, Shape, Weight } from '../types/order.types'
 
 export const ALT_CAKE_TYPE = 'ALT TIP'
+
+export const emptyCakeDecoration: CakeDecoration = {
+  coating: null, colors: [], decorType: null, decorDetails: '', observations: '',
+}
+
+export function getCakeDecoration(cake: { details?: OrderCake['details'] | null }, index: number, order: CakeDecoration) {
+  return cake.details?.decoration ?? (index === 0 ? {
+    coating: order.coating, colors: order.colors, decorType: order.decorType,
+    decorDetails: order.decorDetails, observations: order.observations,
+  } : undefined)
+}
+
+export function groupOrderPhotos<T extends { cakeKey?: string | null; isOtherProducts?: boolean }>(
+  cakes: ReadonlyArray<{ photoKey?: string | null }>, photos: readonly T[],
+) {
+  const byCake: T[][] = cakes.map(() => [])
+  const otherProducts: T[] = []
+  const unassigned: T[] = []
+  const indexByKey = new Map(cakes.flatMap((cake, index) => cake.photoKey ? [[cake.photoKey, index] as const] : []))
+  for (const photo of photos) {
+    if (photo.isOtherProducts) {
+      otherProducts.push(photo)
+      continue
+    }
+    const index = photo.cakeKey ? indexByKey.get(photo.cakeKey) : cakes.length === 1 && !cakes[0].photoKey ? 0 : undefined
+    if (index === undefined) unassigned.push(photo)
+    else byCake[index].push(photo)
+  }
+  return { byCake, otherProducts, unassigned }
+}
 
 export function resolveCakeType(
   cakeType: CakeType | string | null | undefined,

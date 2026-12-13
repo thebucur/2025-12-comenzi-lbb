@@ -1,0 +1,3 @@
+ALTER TABLE "CozonacOrder"
+ADD COLUMN "staffName" TEXT,
+ADD COLUMN "advance" DOUBLE PRECISION;

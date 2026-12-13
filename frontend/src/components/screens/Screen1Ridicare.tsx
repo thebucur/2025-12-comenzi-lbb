@@ -2,21 +2,29 @@ import { useState, useEffect, useCallback } from 'react'
 import { useOrder } from '../../context/OrderContext'
 import { getTodayString, toBucharestDateString } from '../../utils/date'
 import api from '../../services/api'
-import { useInstallationConfig } from '../../hooks/useInstallationConfig'
+import { usePickupLocations } from '../../hooks/usePickupLocations'
 import { getPhoneValidationError, normalizePhoneDigits } from '../../utils/phone'
+import OrderTimeFields, { cakeOrderHours, quarterHourMinutes } from '../OrderTimeFields'
+import { OrderMethodCards, OrderPickupCards } from '../OrderReceivingCards'
 
-const defaultLocations = ['TIMKEN', 'WINMARKT', 'AFI PLOIESTI', 'REPUBLICII', 'CARAIMAN']
 const defaultStaffNames = ['ALINA', 'DANA', 'MIRELA', 'LIVIA']
 
-function Screen1Ridicare() {
+function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolean }) {
   const { order, updateOrder } = useOrder()
-  const config = useInstallationConfig()
-  const locations = config?.pickupLocations?.locations ?? defaultLocations
+  const { locations: pickupLocations, loaded, usingFallback } = usePickupLocations()
   const userId = localStorage.getItem('userId') || 'default'
   const staffNamesKey = `staffNames_${userId}`
   
-  // Locații de livrare = usernames cu "Este locatie de livrare" bifat în admin
-  const [deliveryLocations, setDeliveryLocations] = useState<string[]>([])
+  const username = localStorage.getItem('authToken')?.trim().toLowerCase()
+  const ownPickupLocation = loaded ? pickupLocations.find(location => location.trim().toLowerCase() === username) : undefined
+
+  useEffect(() => {
+    updateOrder(current => {
+      const deliveryMethod = current.deliveryMethod ?? (defaultToPickup ? 'ridicare' : null)
+      const location = current.location ?? (deliveryMethod === 'ridicare' ? ownPickupLocation ?? null : null)
+      if (deliveryMethod !== current.deliveryMethod || location !== current.location) return { deliveryMethod, location }
+    })
+  }, [defaultToPickup, order.deliveryMethod, ownPickupLocation, updateOrder])
   
   // Load staff names: fetch from API first, fallback to localStorage, then defaults
   const [staffNames, setStaffNames] = useState<string[]>(defaultStaffNames)
@@ -24,23 +32,6 @@ function Screen1Ridicare() {
   const [showStaffSettings, setShowStaffSettings] = useState(false)
   const [newStaffName, setNewStaffName] = useState('')
   const [showTomorrowAlert, setShowTomorrowAlert] = useState(false)
-
-  // Fetch delivery locations (usernames marked as delivery location in admin)
-  useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      try {
-        const res = await api.get<{ locations: string[] }>('/orders/delivery-locations')
-        if (!cancelled && Array.isArray(res.data?.locations)) {
-          setDeliveryLocations(res.data.locations)
-        }
-      } catch {
-        if (!cancelled) setDeliveryLocations([])
-      }
-    }
-    load()
-    return () => { cancelled = true }
-  }, [])
 
   // Fetch staff names from backend on mount
   useEffect(() => {
@@ -139,60 +130,18 @@ function Screen1Ridicare() {
     <div className="max-w-6xl mx-auto space-y-8">
       <h2 className="text-4xl font-bold text-center text-gradient mb-12">Ridicare / Livrare</h2>
 
-      {/* Delivery Method Toggle */}
-      <div className="card-neumorphic">
-        <h3 className="text-xl font-bold text-secondary mb-6">📦 Metodă de primire</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <button
-            onClick={() => updateOrder({ deliveryMethod: 'ridicare' })}
-            className={`p-8 rounded-3xl transition-all duration-300 ${
-              order.deliveryMethod === 'ridicare'
-                ? 'btn-active scale-105'
-                : 'btn-neumorphic hover:scale-102'
-            }`}
-          >
-            <div className="text-4xl mb-3">🏪</div>
-            <div className="text-xl font-bold">Ridicare din cofetărie</div>
-          </button>
-          <button
-            onClick={() => updateOrder({ deliveryMethod: 'livrare' })}
-            className={`p-8 rounded-3xl transition-all duration-300 ${
-              order.deliveryMethod === 'livrare'
-                ? 'btn-active scale-105'
-                : 'btn-neumorphic hover:scale-102'
-            }`}
-          >
-            <div className="text-4xl mb-3">🚚</div>
-            <div className="text-xl font-bold">Livrare la adresă</div>
-          </button>
-        </div>
-      </div>
+      <OrderMethodCards value={order.deliveryMethod === 'ridicare' ? 'pickup' : order.deliveryMethod === 'livrare' ? 'delivery' : null}
+        onChange={method => updateOrder({ deliveryMethod: method === 'pickup' ? 'ridicare' : 'livrare' })} />
 
-      {/* Location Grid (only for ridicare) - locații din usernames cu "Este locatie de livrare" */}
       {order.deliveryMethod === 'ridicare' && (
-        <div className="card-neumorphic">
-          <h3 className="text-xl font-bold text-secondary mb-6">📍 Locație ridicare</h3>
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-            {(deliveryLocations.length > 0 ? deliveryLocations : locations).map((location) => (
-              <button
-                key={location}
-                onClick={() => updateOrder({ location })}
-                className={`p-6 rounded-2xl font-bold transition-all duration-300 ${
-                  order.location === location
-                    ? 'btn-active scale-105'
-                    : 'btn-neumorphic hover:scale-102'
-                }`}
-              >
-                {location}
-              </button>
-            ))}
-          </div>
-          {deliveryLocations.length === 0 && (
-            <p className="text-secondary/60 text-sm mt-4">
+        <OrderPickupCards locations={pickupLocations.map(location => ({ id: location, name: location }))}
+          value={order.location} onChange={location => updateOrder({ location })}>
+          {usingFallback && (
+            <p className="mt-4 text-sm text-secondary/60">
               Folosesc lista locală/configurată. Pentru listă globală din admin, bifați „Este locatie de livrare” la utilizatorii-magazin.
             </p>
           )}
-        </div>
+        </OrderPickupCards>
       )}
 
       {/* Address Collection (only for livrare) */}
@@ -339,44 +288,8 @@ function Screen1Ridicare() {
               className="input-neumorphic w-full text-secondary cursor-pointer"
             />
           </div>
-          <div>
-            <label className="block mb-3 font-bold text-secondary">
-              Ora ridicare/livrare
-            </label>
-            <div className="flex items-center gap-2">
-              <select
-                value={order.pickupTime ? order.pickupTime.split(':')[0] : ''}
-                onChange={(e) => {
-                  const hour = e.target.value
-                  const minute = order.pickupTime ? order.pickupTime.split(':')[1] : '00'
-                  updateOrder({ pickupTime: hour ? `${hour}:${minute}` : '' })
-                }}
-                className="input-neumorphic flex-1 text-secondary cursor-pointer text-center"
-              >
-                <option value="">--</option>
-                {Array.from({ length: 15 }, (_, i) => i + 8).map((h) => (
-                  <option key={h} value={String(h).padStart(2, '0')}>
-                    {String(h).padStart(2, '0')}
-                  </option>
-                ))}
-              </select>
-              <span className="text-2xl font-bold text-secondary">:</span>
-              <select
-                value={order.pickupTime ? order.pickupTime.split(':')[1] : ''}
-                onChange={(e) => {
-                  const hour = order.pickupTime ? order.pickupTime.split(':')[0] : '08'
-                  const minute = e.target.value
-                  updateOrder({ pickupTime: minute ? `${hour}:${minute}` : '' })
-                }}
-                className="input-neumorphic flex-1 text-secondary cursor-pointer text-center"
-              >
-                <option value="">--</option>
-                {['00', '15', '30', '45'].map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-            </div>
-          </div>
+          <OrderTimeFields label="Ora ridicare/livrare" emptyLabel="--" hours={cakeOrderHours}
+            minutes={quarterHourMinutes} value={order.pickupTime} onChange={pickupTime => updateOrder({ pickupTime })} />
         </div>
 
         <div>

@@ -57,7 +57,7 @@ function adminRoutePlugin(): Plugin {
     name: 'admin-route-plugin',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url === '/admin' || req.url === '/admin/') {
+        if (req.method === 'GET' && req.headers.accept?.includes('text/html') && /^\/admin(?:[/?]|$)/.test(req.url ?? '')) {
           req.url = '/admin.html'
         }
         next()
@@ -145,6 +145,7 @@ export default defineConfig({
         navigateFallbackAllowlist: [/^\//], // Allow all SPA routes (denylist excludes /admin)
         navigateFallbackDenylist: [/^\/admin/],
         runtimeCaching: [
+          { urlPattern: /\/api\/cozonaci(?:\/|$)/, handler: 'NetworkOnly' },
           // Nu cachea date mutabile (users) - mereu fetch din rețea
           {
             urlPattern: /\/api\/admin\/users(\/|$|\?)/i,
