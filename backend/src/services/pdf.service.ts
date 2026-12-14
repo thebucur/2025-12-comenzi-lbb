@@ -7,6 +7,7 @@ import https from 'https'
 import sharp from 'sharp'
 import crypto from 'crypto'
 import { formatPhoneDisplay } from '../utils/phone'
+import { drawProductList, productList } from './other-products-columns'
 
 // Use Railway persistent volume for production, local directory for development
 // Railway volume should be mounted at /app/storage
@@ -624,9 +625,9 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
   }
   const leftColumnBottomY = pageBottomY - foaieFooterReserve
 
-  if (hasOtherProductsSection) {
-    // Everything below is positioned with explicit Y coordinates and guarded so it
-    // can never spill onto a second page (which would scramble the layout).
+  const products = removeDiacritics(order.otherProducts)
+  const list = productList(products)
+  const renderOtherProducts = async () => {
     let leftY = tortSectionLeftEndY + 12
 
     const headingHeight = doc
@@ -634,7 +635,11 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
       .fontSize(13)
       .heightOfString(removeDiacritics('Alte produse:'), { width: leftColumnWidth })
 
-    // Only draw the section if at least the heading fits in the remaining space.
+    // Keep the original underlined heading with the first row of the list.
+    if (list && leftY + headingHeight + 48 > leftColumnBottomY) {
+      doc.addPage()
+      leftY = doc.y
+    }
     if (leftY + headingHeight <= leftColumnBottomY) {
       doc.y = leftY
       doc.font(fontBold).fontSize(13).text(removeDiacritics('Alte produse:'), margins.left, leftY, {
@@ -644,7 +649,13 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
       doc.moveDown(0.4)
       leftY = doc.y
 
-      if (order.otherProducts?.trim()) {
+      if (list) {
+        if (!drawProductList(doc, list, leftColumnWidth, leftColumnBottomY, { fontBold, labelColor, textColor })) {
+          // A single item may be taller than an entire column.
+          doc.font(fontBold).fontSize(12).fillColor(textColor).text(products, margins.left, leftY, { width: leftColumnWidth })
+        }
+        leftY = doc.y
+      } else if (order.otherProducts?.trim()) {
         const fullText = `${removeDiacritics('Alte produse')}: ${removeDiacritics(order.otherProducts)}`
         const textHeight = doc
           .font(fontBold)
@@ -659,6 +670,10 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
       }
 
       // Decide how many "alte produse" photos fit (max 2) in the remaining space.
+      if (list && otherProductPhotos.length && leftY + 27 + Math.min(2, otherProductPhotos.length) * 54 > leftColumnBottomY) {
+        doc.addPage()
+        leftY = doc.y
+      }
       const photosStartY = leftY + 6
       const photoHeadingApprox = 21
       const minImageHeight = 50
@@ -680,8 +695,9 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
     }
   }
 
-  // Add "ARE FOAIE DE ZAHAR" text at the very bottom of the page if photo exists
-  // This should be the last thing added to the PDF
+  if (hasOtherProductsSection && !list) await renderOtherProducts()
+
+  // Keep the footer on the original sheet even when a list spans several pages.
   if (foaieDeZaharPhoto) {
     const cleanText = removeDiacritics('ARE FOAIE DE ZAHAR')
     const x = margins.left
@@ -715,6 +731,21 @@ export const generatePDF = async (orderId: string): Promise<{ filepath: string; 
       width: leftColumnWidth,
     })
     doc.fillColor(textColor) // Reset to default text color
+  }
+
+  if (list) {
+    const continuation = () => {
+      const { x, y } = doc
+      doc.text(`Comanda nr. ${order.orderNumber} / Alte produse - continuare`, margins.left, 15, { lineBreak: false })
+      doc.x = x
+      doc.y = y
+    }
+    doc.on('pageAdded', continuation)
+    try {
+      await renderOtherProducts()
+    } finally {
+      doc.off('pageAdded', continuation)
+    }
   }
 
   doc.end()

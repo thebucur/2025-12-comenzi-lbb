@@ -62,9 +62,7 @@ async function seedDatabase() {
     const adminPassword = await bcrypt.hash('0000', 10)
     const adminUser = await prisma.user.upsert({
       where: { username: 'admin' },
-      update: {
-        password: adminPassword, // Update password in case it was changed
-      },
+      update: {}, // Never reset the existing administrator password on startup.
       create: {
         username: 'admin',
         password: adminPassword,
@@ -80,13 +78,6 @@ async function seedDatabase() {
       throw new Error('Failed to create admin user - user not found after creation')
     }
 
-    // Verify password can be compared
-    const passwordValid = await bcrypt.compare('0000', verifyUser.password)
-    if (!passwordValid) {
-      throw new Error('Failed to verify admin password - password comparison failed')
-    }
-
-    console.log('✅ Admin user verified: username=admin, password=0000')
     console.log(`✅ Admin user ID: ${verifyUser.id}`)
 
     // Seed default location users with staff names as sub-categories
