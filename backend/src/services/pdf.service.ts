@@ -3,7 +3,6 @@ import prisma from '../lib/prisma'
 import fs from 'fs/promises'
 import { createWriteStream, existsSync } from 'fs'
 import path from 'path'
-import https from 'https'
 import sharp from 'sharp'
 import crypto from 'crypto'
 import { formatPhoneDisplay } from '../utils/phone'
@@ -13,7 +12,6 @@ import { deliveryKey, getCakeDetails } from '../utils/cakeDetails'
 // Railway volume should be mounted at /app/storage
 const STORAGE_BASE = process.env.STORAGE_BASE || process.env.RAILWAY_VOLUME_MOUNT_PATH || process.cwd()
 const PDF_DIR = process.env.PDF_DIR || path.join(STORAGE_BASE, 'pdfs')
-const FONTS_DIR = process.env.FONTS_DIR || path.join(STORAGE_BASE, 'fonts')
 const MS_PER_DAY = 1000 * 60 * 60 * 24
 const BUCHAREST_TIMEZONE = 'Europe/Bucharest'
 
@@ -89,35 +87,6 @@ const getDateHighlightColor = (dateInput?: string | Date | null, referenceDate?:
   return null
 }
 
-// Helper function to download file
-const downloadFile = (url: string, dest: string): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    const file = createWriteStream(dest)
-    https.get(url, (response) => {
-      if (response.statusCode === 302 || response.statusCode === 301) {
-        // Handle redirect
-        file.close()
-        return downloadFile(response.headers.location!, dest).then(resolve).catch(reject)
-      }
-      if (response.statusCode !== 200) {
-        file.close()
-        fs.unlink(dest).catch(() => {})
-        reject(new Error(`Failed to download: ${response.statusCode}`))
-        return
-      }
-      response.pipe(file)
-      file.on('finish', () => {
-        file.close()
-        resolve()
-      })
-    }).on('error', (err) => {
-      file.close()
-      fs.unlink(dest).catch(() => {})
-      reject(err)
-    })
-  })
-}
-
 // Helper function to generate a unique filename by appending an incremental number if needed
 const getUniqueFilename = async (baseFilename: string, directory: string): Promise<string> => {
   const baseName = path.parse(baseFilename).name
@@ -136,89 +105,11 @@ const getUniqueFilename = async (baseFilename: string, directory: string): Promi
   return filename
 }
 
-// Ensure Roboto fonts are available
-const ensureRobotoFonts = async (): Promise<{ regular: string | null; bold: string | null }> => {
-  try {
-    await fs.mkdir(FONTS_DIR, { recursive: true })
-    
-    const robotoRegularPath = path.join(FONTS_DIR, 'Roboto-Regular.ttf')
-    const robotoBoldPath = path.join(FONTS_DIR, 'Roboto-Bold.ttf')
-    
-    // Download Roboto Regular if not exists
-    if (!existsSync(robotoRegularPath)) {
-      console.log('Downloading Roboto-Regular font...')
-      try {
-        // Try multiple sources for Roboto font
-        const sources = [
-          'https://github.com/google/fonts/raw/main/apache/roboto/static/Roboto-Regular.ttf',
-          'https://github.com/google/fonts/raw/main/apache/roboto/Roboto-Regular.ttf',
-          'https://fonts.gstatic.com/s/roboto/v30/KFOmCnqEu92Fr1Mu4mxP.ttf'
-        ]
-        
-        let downloaded = false
-        for (const source of sources) {
-          try {
-            await downloadFile(source, robotoRegularPath)
-            console.log(`Roboto-Regular downloaded successfully from ${source}`)
-            downloaded = true
-            break
-          } catch (err) {
-            console.log(`Failed to download from ${source}, trying next source...`)
-          }
-        }
-        
-        if (!downloaded) {
-          throw new Error('All download sources failed')
-        }
-      } catch (error) {
-        console.error('Failed to download Roboto-Regular:', error)
-        // Continue without Roboto, will use fallback fonts
-      }
-    }
-    
-    // Download Roboto Bold if not exists
-    if (!existsSync(robotoBoldPath)) {
-      console.log('Downloading Roboto-Bold font...')
-      try {
-        const sources = [
-          'https://github.com/google/fonts/raw/main/apache/roboto/static/Roboto-Bold.ttf',
-          'https://github.com/google/fonts/raw/main/apache/roboto/Roboto-Bold.ttf',
-          'https://fonts.gstatic.com/s/roboto/v30/KFOlCnqEu92Fr1MmWUlfBBc4.ttf'
-        ]
-        
-        let downloaded = false
-        for (const source of sources) {
-          try {
-            await downloadFile(source, robotoBoldPath)
-            console.log(`Roboto-Bold downloaded successfully from ${source}`)
-            downloaded = true
-            break
-          } catch (err) {
-            console.log(`Failed to download from ${source}, trying next source...`)
-          }
-        }
-        
-        if (!downloaded) {
-          throw new Error('All download sources failed')
-        }
-      } catch (error) {
-        console.error('Failed to download Roboto-Bold:', error)
-        // Continue without Roboto, will use fallback fonts
-      }
-    }
-    
-    // Verify fonts exist before returning
-    const regularExists = existsSync(robotoRegularPath)
-    const boldExists = existsSync(robotoBoldPath)
-    
-    return {
-      regular: regularExists ? robotoRegularPath : null,
-      bold: boldExists ? robotoBoldPath : null,
-    }
-  } catch (error) {
-    console.error('Error ensuring Roboto fonts:', error)
-    return { regular: null, bold: null }
-  }
+const fontRegular = 'Roboto'
+const fontBold = 'Roboto-Bold'
+function registerFonts(doc: InstanceType<typeof PDFDocument>) {
+  doc.registerFont(fontRegular, require.resolve('@expo-google-fonts/roboto/400Regular/Roboto_400Regular.ttf'))
+  doc.registerFont(fontBold, require.resolve('@expo-google-fonts/roboto/700Bold/Roboto_700Bold.ttf'))
 }
 
 export const generatePDF = async (orderId: string, { persistPath = true, pastryOnly = false } = {}): Promise<{ filepath: string; orderNumber: number; splitDelivery: boolean }> => {
@@ -248,12 +139,6 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
     }
     const storedOrder = order
 
-    // Debug: Log all photos and their isFoaieDeZahar status
-    console.log(`Order #${order.orderNumber} has ${order.photos.length} photos:`)
-    order.photos.forEach((photo, index) => {
-      console.log(`  Photo ${index + 1}: isFoaieDeZahar = ${photo.isFoaieDeZahar} (type: ${typeof photo.isFoaieDeZahar})`)
-    })
-
     // Filter photos by category
     const sugarPhotos = order.photos.filter(photo => photo.isFoaieDeZahar)
     const cakePhotos = order.photos.filter(
@@ -282,8 +167,6 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
     await fs.mkdir(PDF_DIR, { recursive: true })
     console.log(`PDF directory ensured: ${PDF_DIR}`)
 
-  // Ensure Roboto fonts are available
-  const fonts = await ensureRobotoFonts()
 
   // Slightly tighter margins to keep everything on one page
   const doc = new PDFDocument({ margin: 40 })
@@ -294,31 +177,7 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
   const stream = createWriteStream(filepath)
   doc.pipe(stream)
 
-  // Register Roboto fonts if available, otherwise use default fonts
-  let fontRegular = 'Helvetica'
-  let fontBold = 'Helvetica-Bold'
-  let fontsLoaded = false
-  
-  if (fonts.regular && fonts.bold) {
-    try {
-      // Verify font files exist and are readable
-      await fs.access(fonts.regular)
-      await fs.access(fonts.bold)
-      
-      doc.registerFont('Roboto', fonts.regular)
-      doc.registerFont('Roboto-Bold', fonts.bold)
-      fontRegular = 'Roboto'
-      fontBold = 'Roboto-Bold'
-      fontsLoaded = true
-      console.log('Using Roboto fonts for PDF generation')
-    } catch (error) {
-      console.error('Failed to register Roboto fonts, using default fonts:', error)
-      fontsLoaded = false
-    }
-  } else {
-    console.log('Roboto fonts not available, using default fonts (Helvetica)')
-    console.log('Note: Helvetica may not fully support Romanian diacritics')
-  }
+  registerFonts(doc)
 
   const renderPage = async (order: NonNullable<typeof storedOrder>, orderCakes: typeof allCakes, splitCake?: number) => {
   const showShared = splitCake === undefined || splitCake === 1
@@ -692,7 +551,15 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
   })
 
     if (persistPath) {
-      await prisma.order.update({ where: { id: orderId }, data: { pdfPath: filepath } })
+      // Archive metadata must not change the business version or attach to newer content.
+      const { count } = await prisma.order.updateMany({
+        where: { id: orderId, updatedAt: storedOrder.updatedAt },
+        data: { pdfPath: filepath, updatedAt: storedOrder.updatedAt },
+      })
+      if (!count) {
+        await fs.unlink(filepath)
+        throw new Error('The order changed while generating the PDF.')
+      }
     }
 
     console.log(`PDF generated successfully: ${filepath}`)
@@ -1009,8 +876,6 @@ export const generateInventoryPDF = async (inventory: any): Promise<string> => {
     // Ensure PDF directory exists
     await fs.mkdir(PDF_DIR, { recursive: true })
 
-    // Ensure Roboto fonts are available
-    const fonts = await ensureRobotoFonts()
 
     // Create landscape A4 document (842x595 points)
     const doc = new PDFDocument({ 
@@ -1032,24 +897,7 @@ export const generateInventoryPDF = async (inventory: any): Promise<string> => {
     const stream = createWriteStream(filepath)
     doc.pipe(stream)
 
-    // Register Roboto fonts if available
-    let fontRegular = 'Helvetica'
-    let fontBold = 'Helvetica-Bold'
-    
-    if (fonts.regular && fonts.bold) {
-      try {
-        await fs.access(fonts.regular)
-        await fs.access(fonts.bold)
-        
-        doc.registerFont('Roboto', fonts.regular)
-        doc.registerFont('Roboto-Bold', fonts.bold)
-        fontRegular = 'Roboto'
-        fontBold = 'Roboto-Bold'
-        console.log('Using Roboto fonts for inventory PDF generation')
-      } catch (error) {
-        console.error('Failed to register Roboto fonts, using default fonts:', error)
-      }
-    }
+    registerFonts(doc)
 
     // Layout configuration
     const margins = 15

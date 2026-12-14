@@ -4,6 +4,7 @@ import prisma from '../lib/prisma'
 import { isOrderAdmin } from '../middleware/order-edit-session'
 import { COZONAC_LAB, CozonacInputError, parseCozonacItems, type CozonacItem } from '../utils/cozonacOrders'
 import { CozonacOperationError, deriveCozonacBalance, type StockChange } from '../utils/cozonacStock'
+import { cozonacRequestHash } from '../utils/cozonacRequests'
 
 const router = Router()
 const MAX_ORDERS_PER_DISPATCH = 100
@@ -78,7 +79,8 @@ function groupedItems(lines: CozonacItem[]) {
   return [...sums.values()]
 }
 
-async function updateBalances(tx: Prisma.TransactionClient, locationId: string, lines: CozonacItem[], change: StockChange, actor: Actor) {
+async function updateBalances(tx: Prisma.TransactionClient, locationId: string, lines: CozonacItem[], change: StockChange, actor: Actor,
+  request?: { requestId: string; requestHash: string }) {
   const items = groupedItems(lines)
   if (!items.length) return []
   const existing = new Map((await tx.cozonacBalance.findMany({
@@ -96,7 +98,10 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
       update: newBalance,
     }))
   }
-  await tx.cozonacMovement.create({ data: { locationId, kind: change, actorId: actor.id, items } })
+  await tx.cozonacMovement.create({ data: {
+    locationId, kind: change, actorId: actor.id, items,
+    ...(request && { ...request, result: balances.map(row => ({ ...row, updatedAt: row.updatedAt.toISOString() })) }),
+  } })
   return balances
 }
 
@@ -287,6 +292,7 @@ router.post('/deliver-batch', operation(async (req, actor) => {
 
 router.post('/stock', operation(async (req, actor) => {
   const locationId = readIdentifier(req.body?.locationId, 'ID-ul locației')
+  const requestId = readIdentifier(req.body?.requestId, 'ID-ul cererii')
   const kind: unknown = req.body?.kind
   if (kind !== 'set' && kind !== 'produce' && kind !== 'sell' && kind !== 'undo') {
     throw new CozonacOperationError(400, 'Operațiunea de stoc este invalidă.')
@@ -301,9 +307,19 @@ router.post('/stock', operation(async (req, actor) => {
   if (kind === 'set' && Array.isArray(rawItems) && items.length !== rawItems.length) {
     throw new CozonacOperationError(400, 'Completează o singură cantitate de stoc pentru fiecare sortiment.')
   }
+  const requestHash = cozonacRequestHash([locationId, kind], items)
   return transaction(async tx => {
+    const saved = await tx.cozonacMovement.findUnique({
+      where: { requestId }, select: { actorId: true, requestHash: true, result: true },
+    })
+    if (saved) {
+      if (saved.actorId !== actor.id || saved.requestHash !== requestHash) {
+        throw new CozonacOperationError(409, 'Identificatorul a fost folosit pentru o altă operațiune.')
+      }
+      return { balances: saved.result }
+    }
     await locationName(tx, locationId)
-    return { balances: await updateBalances(tx, locationId, items, kind, actor) }
+    return { balances: await updateBalances(tx, locationId, items, kind, actor, { requestId, requestHash }) }
   })
 }))
 

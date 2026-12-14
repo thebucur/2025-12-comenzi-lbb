@@ -3,48 +3,12 @@ import axios from 'axios'
 import api from '../services/api'
 import { useOrder } from '../context/OrderContext'
 import PhotoPasteTarget from './PhotoPasteTarget'
-import { getLocalNetworkUrl, getLocalNetworkIP } from '../utils/network'
+import { createPhotoQr } from '../services/photoUpload'
+import { newOrderId, photoPath } from '../utils/photoUpload'
+import { getAbsoluteImageUrl } from '../utils/imageUrl'
 
 const MAX_CAKE_PHOTOS = 3
 const MAX_OTHER_PRODUCT_PHOTOS = 2
-
-const buildAbsoluteUrl = (relativeUrl: string): string => {
-  if (relativeUrl.startsWith('http://') || relativeUrl.startsWith('https://')) {
-    return relativeUrl
-  }
-
-  let backendURL: string
-  if (import.meta.env.DEV) {
-    const currentHostname = window.location.hostname
-    if (currentHostname && currentHostname !== 'localhost' && currentHostname !== '127.0.0.1') {
-      backendURL = `http://${currentHostname}:5000`
-    } else {
-      const localIP = getLocalNetworkIP()
-      if (localIP) {
-        backendURL = `http://${localIP}:5000`
-      } else {
-        const envURL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-        backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-      }
-    }
-  } else {
-    const envURL = import.meta.env.VITE_API_URL || window.location.origin
-    backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-  }
-
-  const url = relativeUrl.startsWith('/') ? relativeUrl : `/${relativeUrl}`
-  return `${backendURL}${url}`
-}
-
-const normalizeUrlForComparison = (url: string): string => {
-  try {
-    const urlObj = new URL(url, window.location.origin)
-    return urlObj.pathname
-  } catch {
-    const match = url.match(/\/uploads\/([^/?]+)/)
-    return match ? match[1] : url
-  }
-}
 
 interface PhotoUploaderProps {
   /** Optional heading shown above the controls. Defaults to "📸 Poze model". */
@@ -63,78 +27,47 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
   const [isGeneratingQR, setIsGeneratingQR] = useState(false)
   const [showPickerModal, setShowPickerModal] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const pollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const deletedRef = useRef<Set<string>>(new Set())
-
+  const revision = useRef(0)
   const photoList = isOtherProducts ? order.otherProductPhotos : order.photos
   const photosField = isOtherProducts ? 'otherProductPhotos' as const : 'photos' as const
   const maxPhotos = isOtherProducts ? MAX_OTHER_PRODUCT_PHOTOS : MAX_CAKE_PHOTOS
+  const sessionId = order.uploadSessionId
 
   const ensureSession = (): string => {
-    let sessionId = localStorage.getItem('currentUploadSession')
-    if (!sessionId) {
-      sessionId = `session-${Date.now()}-${Math.random().toString(36).substring(2, 11)}`
-      localStorage.setItem('currentUploadSession', sessionId)
-      window.dispatchEvent(new CustomEvent('uploadSessionChanged', { detail: { sessionId } }))
-    }
-    return sessionId
-  }
-
-  const startPolling = (sessionId: string) => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current)
-    }
-    pollIntervalRef.current = setInterval(async () => {
-      try {
-        const response = await api.get(`/upload/${sessionId}/photos`)
-        const sessionPhotos = isOtherProducts
-          ? response.data.otherProductPhotos || []
-          : response.data.photos || []
-        if (sessionPhotos.length === 0) return
-
-        const absoluteUrls = sessionPhotos.map((p: { url: string }) => buildAbsoluteUrl(p.url))
-        const deletedPaths = new Set(
-          Array.from(deletedRef.current).map(normalizeUrlForComparison),
-        )
-        const existingPaths = new Set(photoList.map(normalizeUrlForComparison))
-        const newOnes = absoluteUrls.filter((url: string) => {
-          const norm = normalizeUrlForComparison(url)
-          return !deletedPaths.has(norm) && !existingPaths.has(norm)
-        })
-        if (newOnes.length > 0) {
-          const merged = [...photoList, ...newOnes].slice(0, maxPhotos)
-          updateOrder({ [photosField]: merged })
-        }
-      } catch {
-        // Session may not exist yet; ignore.
-      }
-    }, 2000)
+    if (sessionId) return sessionId
+    const id = newOrderId()
+    updateOrder({ uploadSessionId: id })
+    return id
   }
 
   useEffect(() => {
-    const sessionId = localStorage.getItem('currentUploadSession')
-    if (sessionId) startPolling(sessionId)
-
-    const handleChanged = () => {
-      const sid = localStorage.getItem('currentUploadSession')
-      if (sid) startPolling(sid)
-    }
-    const handleCleared = () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current)
-        pollIntervalRef.current = null
+    if (!sessionId) return
+    let stopped = false
+    let pending = false
+    async function refresh() {
+      if (pending || document.hidden) return
+      const version = revision.current
+      pending = true
+      try {
+        const { data } = await api.get<Record<string, { url: string }[]>>(`/upload/${sessionId}/photos`)
+        if (stopped || version !== revision.current) return
+        const photos = data[photosField].map(photo => photo.url)
+        updateOrder(current => {
+          const previous = current[photosField]
+          if (current.uploadSessionId !== sessionId || (previous.length === photos.length &&
+              previous.every((url, i) => url === photos[i]))) return
+          return { [photosField]: photos }
+        })
+      } catch {
+        // A later poll can recover from a temporary network failure.
+      } finally {
+        pending = false
       }
-      deletedRef.current.clear()
     }
-    window.addEventListener('uploadSessionChanged', handleChanged)
-    window.addEventListener('uploadSessionCleared', handleCleared)
-    return () => {
-      window.removeEventListener('uploadSessionChanged', handleChanged)
-      window.removeEventListener('uploadSessionCleared', handleCleared)
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    void refresh()
+    const timer = window.setInterval(refresh, 2000)
+    return () => { stopped = true; window.clearInterval(timer) }
+  }, [sessionId, photosField, updateOrder])
 
   const handleLocalClick = () => {
     ensureSession()
@@ -166,17 +99,13 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
         headers: { 'Content-Type': 'multipart/form-data' },
       })
 
-      const responsePhotos: Array<{ url: string }> = response.data?.photos || []
-      const urls = responsePhotos.length > 0
-        ? responsePhotos.map((p) => buildAbsoluteUrl(p.url))
-        : response.data?.url
-          ? [buildAbsoluteUrl(response.data.url)]
-          : []
-
-      const unique = urls.filter((url) => !photoList.includes(url))
-      if (unique.length > 0) {
-        updateOrder({ [photosField]: [...photoList, ...unique].slice(0, maxPhotos) })
-      }
+      const photos: { url: string }[] = response.data.photos
+      revision.current++
+      updateOrder(current => {
+        if (current.uploadSessionId !== sessionId) return
+        const merged = [...current[photosField], ...photos.map(photo => photo.url)]
+        return { [photosField]: [...new Map(merged.map(url => [photoPath(url), url])).values()] }
+      })
     } catch (err) {
       console.error('Local upload failed', err)
       if (axios.isAxiosError(err)) {
@@ -194,26 +123,10 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
     setIsGeneratingQR(true)
     try {
       const sessionId = ensureSession()
-      let baseUrl = getLocalNetworkUrl()
-      if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-        baseUrl = window.location.origin
-      }
-      baseUrl = baseUrl.replace(/\/$/, '')
-      const uploadUrl = isOtherProducts
-        ? `${baseUrl}/upload/${sessionId}?type=other-products`
-        : `${baseUrl}/upload/${sessionId}`
-
-      const { toDataURL } = await import('qrcode')
-      const dataUrl = await toDataURL(uploadUrl, {
-        errorCorrectionLevel: 'M',
-        margin: 1,
-        width: 300,
-        color: { dark: '#000000', light: '#FFFFFF' },
-      })
-      setQrDataUrl(dataUrl)
+      const url = await createPhotoQr(sessionId, isOtherProducts ? 'other' : 'model')
+      setQrDataUrl(url)
       setShowPickerModal(false)
       setShowQR(true)
-      startPolling(sessionId)
     } catch (err) {
       console.error('Error generating QR code', err)
       const msg = err instanceof Error ? err.message : String(err)
@@ -223,12 +136,16 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
     }
   }
 
-  const removePhoto = (index: number) => {
-    const toDelete = photoList[index]
-    if (toDelete) {
-      deletedRef.current.add(toDelete)
+  const removePhoto = async (index: number) => {
+    if (!sessionId) return
+    const url = photoPath(photoList[index])
+    try {
+      await api.delete(`/upload/${sessionId}/photo`, { data: { url } })
+      revision.current++
+      updateOrder(current => ({ [photosField]: current[photosField].filter(item => photoPath(item) !== url) }))
+    } catch {
+      alert('Poza nu a putut fi eliminată. Încearcă din nou.')
     }
-    updateOrder({ [photosField]: photoList.filter((_, i) => i !== index) })
   }
 
   const reachedLimit = photoList.length >= maxPhotos
@@ -311,11 +228,13 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
           <div className="glass-card max-w-lg w-full p-8 animate-float">
             <h3 className="text-2xl font-bold text-gradient mb-6 text-center">📱 Scanați codul QR</h3>
             <p className="text-center text-secondary/70 mb-6">
-              Folosiți camera telefonului pentru a scana codul și a încărca imaginea
+              Scanați cu telefonul. Codul este valabil 15 minute, până la salvarea sau anularea comenzii.
             </p>
             <div className="flex justify-center mb-6 bg-white p-6 rounded-3xl shadow-neumorphic">
               <img src={qrDataUrl} alt="QR Code" className="w-72 h-72" />
             </div>
+            <button type="button" className="w-full mb-4 text-secondary underline" disabled={isGeneratingQR}
+              onClick={() => void generateQR()}>Generează alt cod</button>
             <button
               onClick={() => setShowQR(false)}
               className="btn-neumorphic w-full py-4 rounded-2xl font-bold text-secondary hover:scale-102 transition-all"
@@ -334,14 +253,15 @@ function PhotoUploader({ title = '📸 Poze', description, isOtherProducts = fal
               <div key={index} className="relative group">
                 <div className="shadow-neumorphic rounded-2xl overflow-hidden">
                   <img
-                    src={buildAbsoluteUrl(photo)}
+                    src={getAbsoluteImageUrl(photo)}
                     alt={`Poza ${index + 1}`}
                     className="w-full h-40 object-cover"
                   />
                 </div>
                 <button
                   type="button"
-                  onClick={() => removePhoto(index)}
+                  aria-label={`Elimină poza ${index + 1}`}
+                  onClick={() => void removePhoto(index)}
                   className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-10 h-10 flex items-center justify-center font-bold shadow-lg hover:scale-110 transition-all duration-300 opacity-0 group-hover:opacity-100"
                 >
                   ✕

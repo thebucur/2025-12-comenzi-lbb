@@ -33,6 +33,9 @@ export const upsertGlobalConfig = async (req: Request, res: Response) => {
     })
 
     let config
+    if (req.body.reorder === true && (!Array.isArray(existing?.value) || !Array.isArray(value) || !haveSameItems(existing.value, value))) {
+      return res.status(409).json({ error: 'Lista s-a modificat. Reîncarcă înainte de reordonare.' })
+    }
     if (existing) {
       config = await prisma.globalConfig.update({
         where: { id: existing.id },
@@ -71,7 +74,7 @@ export const deleteGlobalConfig = async (req: Request, res: Response) => {
 
 
 // Helper function to check if items are equal (handles both strings and color objects)
-const itemsEqual = (item1: any, item2: any): boolean => {
+export const itemsEqual = (item1: any, item2: any): boolean => {
   if (item1 === item2) return true
   if (typeof item1 === 'object' && typeof item2 === 'object' && item1 !== null && item2 !== null) {
     // Both are objects - compare by name and value
@@ -86,6 +89,19 @@ const itemsEqual = (item1: any, item2: any): boolean => {
     return item2.name === item1 || item2.value === item1
   }
   return false
+}
+
+// Match exact values before falling back to legacy string/color equivalence.
+export function haveSameItems(current: unknown[], next: unknown[]) {
+  if (current.length !== next.length) return false
+  const remaining = [...next]
+  for (const item of current) {
+    const exact = remaining.findIndex(candidate => typeof item === typeof candidate && itemsEqual(item, candidate))
+    const index = exact >= 0 ? exact : remaining.findIndex(candidate => itemsEqual(item, candidate))
+    if (index < 0) return false
+    remaining.splice(index, 1)
+  }
+  return true
 }
 
 // Add item to a global config

@@ -1,8 +1,11 @@
+import { currentUsername } from '../services/session'
 import { useEffect, useState, useRef, Fragment } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import api, { orderEditingNotice } from '../services/api'
+import api from '../services/api'
 import { getDateRecencyClass } from '../utils/dateRecency'
 import { formatBucharestDate } from '../utils/date'
+import type { CakeDetails } from '../types/order.types'
+import { orderDeliveries } from '../utils/orderDeliveries'
 import CozonacOrderHistory from './cozonaci/CozonacOrderHistory'
 
 // Helper component for date group checkbox with indeterminate state
@@ -50,6 +53,8 @@ interface Order {
   phoneNumber: string
   deliveryMethod: string
   location: string | null
+  address: string | null
+  cakes?: { details?: CakeDetails | null }[]
   pickupDate: string
   pickupTime: string | null
   staffName: string
@@ -68,8 +73,7 @@ function UserOrdersView() {
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set())
-  const username = localStorage.getItem('authToken') || 'Utilizator'
-  const editingNotice = orderEditingNotice()
+  const username = currentUsername() || 'Utilizator'
 
   useEffect(() => {
     fetchOrders()
@@ -163,7 +167,6 @@ function UserOrdersView() {
       <div className="absolute bottom-20 left-20 w-80 h-80 bg-accent-pink/10 rounded-full blur-3xl animate-float" style={{ animationDelay: '2s' }}></div>
       
       <div className="container mx-auto px-3 sm:px-4 py-4 sm:py-8 relative z-10">
-        {editingNotice && <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between mb-6 sm:mb-12 gap-4">
           <div>
             <h1 className="text-3xl sm:text-5xl font-bold text-gradient">Comenzi {username}</h1>
@@ -233,11 +236,7 @@ function UserOrdersView() {
                           })
                         }
                         
-                        const deliveryDate = order.pickupDate 
-                          ? formatDateWithoutYear(order.pickupDate) + (order.pickupTime ? ` ${order.pickupTime}` : '')
-                          : '-'
-                        const deliveryDateClass = getDateRecencyClass(order.pickupDate)
-                        
+                        const deliveries = orderDeliveries(order)
                         const createdDate = order.createdAt 
                           ? formatDateWithoutYear(order.createdAt)
                           : '-'
@@ -252,16 +251,23 @@ function UserOrdersView() {
                             <td className="px-3 py-3 font-bold text-accent-purple text-xs sm:text-sm">#{order.orderNumber}</td>
                             <td className="px-2 py-3 font-bold text-secondary text-xs sm:text-sm">{order.clientName}</td>
                             <td className={`px-3 py-3 text-secondary text-xs sm:text-sm ${createdDateClass}`}>{createdDate}</td>
-                            <td className={`px-3 py-3 text-secondary text-xs sm:text-sm ${deliveryDateClass}`}>{deliveryDate}</td>
+                            <td className="px-3 py-3 text-secondary text-xs sm:text-sm">
+                              {deliveries.map((delivery, index) => <div key={index} className={getDateRecencyClass(delivery.pickupDate)}>
+                                {formatDateWithoutYear(delivery.pickupDate)} {delivery.pickupTime}
+                                {deliveries.length > 1 && <span className="block text-xs">
+                                  {delivery.deliveryMethod === 'ridicare' ? delivery.location : 'Livrare la adresă'}
+                                </span>}
+                              </div>)}
+                            </td>
                             <td className="px-3 py-3 text-secondary text-xs sm:text-sm">{order.staffName || '-'}</td>
                             <td className="px-3 py-2">
-                              {!editingNotice && <Link
+                              <Link
                                 to={`/my-orders/${order.id}/edit`}
                                 onClick={(event) => event.stopPropagation()}
                                 className="btn-neumorphic inline-flex min-h-9 items-center rounded-xl px-3 text-xs font-semibold text-secondary sm:text-sm"
                               >
                                 Editează
-                              </Link>}
+                              </Link>
                             </td>
                           </tr>
                         )

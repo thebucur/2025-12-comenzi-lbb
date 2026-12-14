@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { OrderCake, Prisma } from '@prisma/client'
-import { InvalidOrderPhoto, storeOrderPhoto } from './order-photo-storage'
+import { checkPhotoLimit, InvalidOrderPhoto, storeOrderPhoto } from './order-photo-storage'
 
 export type StagedOrderPhoto = Awaited<ReturnType<typeof storeOrderPhoto>> & {
   cakeId: string | null
@@ -28,11 +28,15 @@ export async function stageOrderPhotos(files: Express.Multer.File[], cakes: Pick
 }
 
 export async function applyOrderPhotoEdits(tx: Prisma.TransactionClient, orderId: string, removeIds: string[], staged: StagedOrderPhoto[]) {
+  const where = { orderId, id: { in: removeIds } }
+  const files = removeIds.length ? await tx.photo.findMany({ where, select: { url: true, path: true } }) : []
   if (removeIds.length) {
-    const removed = await tx.photo.deleteMany({ where: { orderId, id: { in: removeIds } } })
+    if (files.length !== removeIds.length) throw new InvalidOrderPhoto('Una dintre pozele selectate nu mai este disponibilă în această comandă.')
+    await tx.uploadPhoto.deleteMany({ where: { linkedPhotoId: { in: removeIds } } })
+    const removed = await tx.photo.deleteMany({ where })
     if (removed.count !== removeIds.length) throw new InvalidOrderPhoto('Una dintre pozele selectate nu mai este disponibilă în această comandă.')
   }
-  if (!staged.length) return
+  if (!staged.length) return files
 
   const cakes = await tx.orderCake.findMany({ where: { orderId } })
   for (const photo of staged) {
@@ -48,11 +52,9 @@ export async function applyOrderPhotoEdits(tx: Prisma.TransactionClient, orderId
     }
 
     const group = { orderId, cakeKey: cake?.photoKey ?? null, isOtherProducts: !cake, isFoaieDeZahar: photo.isFoaieDeZahar }
-    const limit = photo.isFoaieDeZahar ? 1 : cake ? 3 : 2
-    if (await tx.photo.count({ where: group }) >= limit) {
-      throw new InvalidOrderPhoto(photo.isFoaieDeZahar ? 'Șterge foaia de zahăr existentă înainte de a adăuga alta.' :
-        cake ? `Poți păstra maximum 3 poze pentru tortul ${cake.position}.` : 'Poți păstra maximum 2 poze pentru alte produse.')
-    }
+    const count = await tx.photo.count({ where: group })
+    checkPhotoLimit(photo.isFoaieDeZahar ? 'sugar' : cake ? 'model' : 'other', count + 1)
     await tx.photo.create({ data: { ...group, url: photo.url, path: photo.path } })
   }
+  return files
 }

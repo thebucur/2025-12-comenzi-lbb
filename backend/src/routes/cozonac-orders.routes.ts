@@ -1,18 +1,18 @@
 import type { Prisma } from '@prisma/client'
 import { Router, type Request, type Response } from 'express'
 import prisma from '../lib/prisma'
+import { CozonacReplayConflict, orderRequestHash } from '../utils/cozonacRequests'
+import { cozonacBootstrap, cozonacPeriod } from '../utils/cozonacBootstrap'
+import { ordinarySchedule } from '../utils/orderDeliveries'
 import { isOrderAdmin as isAdmin, requireOrderAdmin } from '../middleware/order-edit-session'
 import {
   cakeLinkPhone,
-  COZONAC_CATALOG,
   COZONAC_LAB,
   CozonacInputError,
   getCakePhoneMatches,
-  getOrdinaryDeliveries,
   parseBulkCozonacOrders,
   parseCozonacOrder,
   parseCozonacProtocol,
-  parsePickupDay,
 } from '../utils/cozonacOrders'
 
 const router = Router()
@@ -20,6 +20,9 @@ const HISTORY_PAGE_SIZE = 50
 type Actor = NonNullable<Request['user']>
 
 function sendError(res: Response, error: unknown) {
+  if (error instanceof CozonacReplayConflict) {
+    return res.status(409).json({ error: error.message, savedOrder: error.savedOrder, row: error.row })
+  }
   if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
   console.error('Eroare la procesarea comenzilor de cozonaci:', error)
   return res.status(500).json({ error: 'Datele pentru cozonaci nu au putut fi procesate.' })
@@ -37,7 +40,7 @@ const literalSearch = (value: string) => value.replace(/[\\%_]/g, '\\$&')
 
 function cakeScope(user: Actor, ownLocation: boolean): Prisma.OrderWhereInput {
   if (isAdmin(user)) return {}
-  const creator = { createdByUsername: user.username }
+  const creator = { createdById: user.id }
   return ownLocation ? {
     OR: [creator, { deliveryMethod: 'ridicare', location: { equals: literalSearch(user.username), mode: 'insensitive' } }],
   } : creator
@@ -52,6 +55,10 @@ router.get('/my-orders', async (req, res) => {
     }
     const rows = await prisma.cozonacOrder.findMany({
       where: { createdById: req.user!.id, ...(before !== null && { number: { lt: before } }) },
+      select: {
+        id: true, number: true, clientName: true, pickupDay: true, pickupTime: true, method: true, address: true,
+        locationName: true, items: true, cakeOrderNumber: true, notes: true, deliveredAt: true, sentAt: true, preparedAt: true,
+      },
       orderBy: { number: 'desc' },
       take: HISTORY_PAGE_SIZE + 1,
     })
@@ -66,47 +73,13 @@ router.get('/bootstrap', async (req, res) => {
   const user = req.user!
   const admin = isAdmin(user)
   try {
-    const from = req.query.from === undefined ? undefined : parsePickupDay(req.query.from)
-    const to = req.query.to === undefined ? undefined : parsePickupDay(req.query.to)
-    if (from && to && from > to) throw new CozonacInputError('Data de început trebuie să fie înaintea datei de sfârșit.')
-
-    const stores = await prisma.user.findMany({
-      where: { isDeliveryLocation: true }, select: { id: true, username: true }, orderBy: { username: 'asc' },
-    })
-    const ownLocationId = stores.some(store => store.id === user.id) ? user.id : null
-    const locations = stores.map(store => ({ id: store.id, name: store.username }))
-    if (admin) locations.push(COZONAC_LAB)
-    const scope = admin ? {} : { OR: [
-      { createdById: user.id }, ...(ownLocationId ? [{ locationId: ownLocationId }] : []),
-    ] }
-    const locationScope = admin ? {} : { locationId: { in: ownLocationId ? [ownLocationId] : [] } }
-    const dateScope = from || to ? { pickupDay: { gte: from, lte: to } } : undefined
-    const [orders, balances, movements, dispatches, account] = await prisma.$transaction([
-      prisma.cozonacOrder.findMany({
-        where: admin && dateScope
-          ? { OR: [dateScope, { method: 'pickup', deliveredAt: { not: null }, sentAt: null }] }
-          : { ...scope, ...dateScope },
-        orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
-      }),
-      prisma.cozonacBalance.findMany({
-        where: locationScope,
-        orderBy: [{ locationId: 'asc' }, { name: 'asc' }, { size: 'asc' }],
-      }),
-      prisma.cozonacMovement.findMany({
-        where: locationScope,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 500,
-      }),
-      prisma.cozonacDispatch.findMany({
-        where: admin ? {} : { locationId: { in: [] } },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 200,
-      }),
-      prisma.user.findUnique({ where: { id: user.id }, select: { staffNames: true } }),
-    ], { isolationLevel: 'RepeatableRead' })
-    res.set('Cache-Control', 'no-store').json({
-      admin, ownLocationId, locations, catalog: COZONAC_CATALOG, balances, movements, dispatches,
-      staffNames: Array.isArray(account?.staffNames) ? account.staffNames.filter(name => typeof name === 'string') : [],
-      orders: orders.map(order => ({ ...order, outsideOwnLocation: !admin && order.locationId !== ownLocationId })),
-    })
+    const period = cozonacPeriod(req.query.from, req.query.to)
+    const version = queryString(req.query.version, 64)
+    const result = await prisma.$transaction(tx => cozonacBootstrap(tx, user.id, admin, period, version),
+      { isolationLevel: 'RepeatableRead' })
+    res.set('Cache-Control', 'no-store')
+    if (!result) return res.status(204).end()
+    res.json(result)
   } catch (error) {
     sendError(res, error)
   }
@@ -122,6 +95,7 @@ router.get('/inventory-history', requireOrderAdmin, async (req, res) => {
       throw new CozonacInputError('Nu s-a găsit poziția în istoricul acestei locații.')
     }
     const rows = await prisma.cozonacMovement.findMany({
+      select: { id: true, kind: true, createdAt: true },
       where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51,
       ...(after && { cursor: { id: after }, skip: 1 }),
     })
@@ -199,15 +173,19 @@ function saveOrders(user: Actor, input: NewOrder[], bulk = false) {
     for (const [index, order] of input.entries()) {
       try {
         const replay = byRequest.get(order.requestId)
+        const requestHash = orderRequestHash(order)
         if (replay) {
           if (replay.createdById !== user.id) throw new CozonacInputError('Identificatorul cererii este deja folosit.', 409)
+          if (requestHash !== (replay.requestHash ?? orderRequestHash(replay))) {
+            throw new CozonacReplayConflict(replay, bulk ? index + 1 : undefined)
+          }
           continue
         }
         const locationName = locations.get(order.locationId)
         if (!locationName) throw new CozonacInputError('Locația de ridicare nu este disponibilă.')
         const cakeOrderNumber = order.cakeOrderId ? cakeNumbers.get(order.cakeOrderId) : null
         if (cakeOrderNumber === undefined) throw new CozonacInputError('Comanda de tort selectată nu este disponibilă.')
-        pending.push({ ...order, locationName, cakeOrderNumber, createdById: user.id })
+        pending.push({ ...order, requestHash, locationName, cakeOrderNumber, createdById: user.id })
       } catch (error) {
         if (bulk && error instanceof CozonacInputError) throw error.atRow(index + 1)
         throw error
@@ -290,14 +268,14 @@ router.get('/orders/:id/related', async (req, res) => {
   } catch (error) { sendError(res, error) }
 })
 
-router.get('/ordinary', requireOrderAdmin, async (_req, res) => {
+router.get('/ordinary', requireOrderAdmin, async (req, res) => {
   try {
-    const orders = await prisma.order.findMany({ select: {
-      id: true, orderNumber: true, clientName: true, pickupDate: true, pickupTime: true,
-      deliveryMethod: true, address: true, location: true, otherProducts: true,
-      cakes: { orderBy: { position: 'asc' }, select: { cakeType: true, details: true } },
-    } })
-    res.set('Cache-Control', 'no-store').json(getOrdinaryDeliveries(orders))
+    const period = cozonacPeriod(req.query.from, req.query.to)
+    const version = queryString(req.query.version, 64)
+    const result = await prisma.$transaction(tx => ordinarySchedule(tx, period, version), { isolationLevel: 'RepeatableRead' })
+    res.set('Cache-Control', 'no-store')
+    if (!result) return res.status(204).end()
+    res.append('Access-Control-Expose-Headers', 'X-Delivery-Version').set('X-Delivery-Version', result.version).json(result.rows)
   } catch (error) {
     sendError(res, error)
   }

@@ -1,3 +1,4 @@
+import { clearSession, sessionToken } from './session'
 import axios from 'axios'
 
 // Normalize baseURL to always end with /api
@@ -55,17 +56,7 @@ const api = axios.create({
 // Add request interceptor to include auth token and handle FormData correctly
 api.interceptors.request.use(
   (config) => {
-    const endpoint = config.url?.split('?')[0] ?? ''
-    const isAdminPage = window.location.pathname.startsWith('/admin/')
-    const isAdminEndpoint = endpoint.startsWith('/admin/') ||
-      endpoint === '/reports' || endpoint === '/config/global' || endpoint.startsWith('/config/global/') ||
-      (endpoint === '/orders' && config.method === 'get') ||
-      (endpoint.startsWith('/inventory-products/') && endpoint !== '/inventory-products/categories/public') ||
-      endpoint.startsWith('/inventory/admin/') ||
-      (isAdminPage && endpoint.startsWith('/inventory/'))
-
-    const authToken = localStorage.getItem(isAdminEndpoint ? 'adminOrderEditToken' : 'authToken')
-    
+    const authToken = sessionToken(window.location.pathname.startsWith('/admin'))
     if (authToken && !config.headers.has('Authorization')) {
       config.headers.Authorization = `Bearer ${authToken}`
     }
@@ -85,6 +76,13 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (error.response?.status === 401 && error.config?.url !== '/auth/login') {
+      const header = error.config?.headers?.Authorization
+      for (const admin of [true, false]) {
+        const token = sessionToken(admin)
+        if (token && header === `Bearer ${token}`) clearSession(admin)
+      }
+    }
     if (error.response) {
       // Server responded with error status
       console.error('API Error:', {
@@ -107,22 +105,12 @@ api.interceptors.response.use(
   }
 )
 
-export function storeOrderEditing(asAdmin: boolean, token?: string, status?: string) {
-  const tokenKey = asAdmin ? 'adminOrderEditToken' : 'orderEditToken'
-  const statusKey = asAdmin ? 'adminOrderEditing' : 'orderEditing'
-  if (token) localStorage.setItem(tokenKey, token)
-  else localStorage.removeItem(tokenKey)
-  if (status === 'default-password') localStorage.setItem(statusKey, status)
-  else localStorage.removeItem(statusKey)
-}
-
-export function orderEditingNotice(asAdmin = false) {
-  if (localStorage.getItem(asAdmin ? 'adminOrderEditing' : 'orderEditing') !== 'default-password') return null
-  return 'Contul folosește parola implicită. Schimbă parola și autentifică-te din nou pentru a edita comenzile.'
+export function storeSession(admin: boolean, token: string) {
+  localStorage.setItem(admin ? 'adminOrderEditToken' : 'orderEditToken', token)
 }
 
 export function orderEditAuthorization(asAdmin = false) {
-  const token = localStorage.getItem(asAdmin ? 'adminOrderEditToken' : 'orderEditToken')
+  const token = sessionToken(asAdmin)
   return { headers: { Authorization: `Bearer ${token ?? ''}` } }
 }
 
@@ -137,6 +125,20 @@ export async function downloadOrderPdf(id: string, orderNumber: string, ownOrder
   link.download = `comanda-${orderNumber}.pdf`
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function logout(admin = false) {
+  const token = sessionToken(admin)
+  try {
+    if (token) await api.post('/auth/logout', {}, orderEditAuthorization(admin))
+  } catch (error) {
+    if (!axios.isAxiosError(error) || error.response?.status !== 401) {
+      window.alert('Deconectarea pe server nu a reușit. Verifică rețeaua și încearcă din nou.')
+      return false
+    }
+  }
+  if (sessionToken(admin) === token) clearSession(admin)
+  return true
 }
 
 export default api

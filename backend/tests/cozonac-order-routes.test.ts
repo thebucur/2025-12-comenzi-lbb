@@ -47,9 +47,10 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
     $connect: async () => {}, $disconnect: async () => {},
     $transaction: async (run: (transaction: typeof tx) => Promise<unknown>) => run(tx),
     cozonacOrder: {
-      findMany: async ({ where, take }: { where: { createdById: string; number?: { lt: number } }; take: number }) =>
+      findMany: async ({ where, take, select }: { where: { createdById: string; number?: { lt: number } }; take: number; select?: Record<string, boolean> }) =>
         [...rows.values()].filter(row => row.createdById === where.createdById && row.number < (where.number?.lt ?? Infinity))
-          .sort((a, b) => b.number - a.number).slice(0, take),
+          .sort((a, b) => b.number - a.number).slice(0, take)
+          .map(row => select ? Object.fromEntries(Object.entries(row).filter(([field]) => select[field])) : row),
     },
   }
   const { default: router } = await import('../src/routes/cozonac-orders.routes')
@@ -108,12 +109,37 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
   const unmarked = await request(path, { protocol: false }, 'admin', 'PATCH')
   assert.equal(unmarked.status, 200)
   assert.equal((await unmarked.json()).protocol, false)
+  // Replaying the original input after a protocol toggle must not overwrite that later edit.
+  assert.equal((await request('/orders/bulk', batch)).status, 200)
+  assert.equal(rows.get(pickup.requestId)?.protocol, false)
+  const conflict = await request('/orders/bulk', { orders: [
+    { ...pickup, requestId: 'fresh' }, { ...pickup, clientName: 'Changed' },
+  ] })
+  assert.equal(conflict.status, 409)
+  assert.equal(conflict.json().savedOrder.number, 1)
+  assert.equal(conflict.json().row, 2)
+  assert.equal(lastNumber, 2)
 
   const staffOrder = await request('/orders', { ...pickup, requestId: 'staff-other-store', phone: '0700000000', pickupDay: '2026-01-01' }, 'staff')
   assert.equal(staffOrder.status, 201)
   const history = await request('/my-orders', undefined, 'staff', 'GET')
   assert.equal(history.status, 200)
-  assert.deepEqual(history.json().orders.map((order: StoredOrder) => order.requestId), ['staff-other-store'])
+  assert.deepEqual(history.json().orders.map((order: StoredOrder) => order.number), [3])
+  assert.equal(history.json().orders[0].requestId, undefined)
+  assert.equal(history.json().orders[0].requestHash, undefined)
+  assert.equal(history.json().orders[0].phone, undefined)
   assert.deepEqual((await request('/my-orders', undefined, 'shop', 'GET')).json().orders, [])
   assert.deepEqual((await request('/my-orders?before=2', undefined, 'admin', 'GET')).json().orders.map((order: StoredOrder) => order.number), [1])
+  const retry = { ...pickup, requestId: 'staff-other-store', phone: '0700000000', pickupDay: '2026-01-01' }
+  const identical = await request('/orders', { ...retry, clientName: ' Ana ', items: [{ key: 'FISTIC', quantity: 1 }] }, 'staff')
+  assert.equal(identical.status, 200)
+  assert.deepEqual(identical.json(), staffOrder.json())
+  const changed = await request('/orders', { ...retry, items: [{ key: 'fistic', quantity: 4 }] }, 'staff')
+  assert.equal(changed.status, 409)
+  assert.equal(changed.json().savedOrder.items[0].quantity, 1)
+  assert.equal(changed.json().savedOrder.number, 3)
+  const foreign = await request('/orders', retry, 'shop')
+  assert.equal(foreign.status, 409)
+  assert.equal(foreign.json().savedOrder, undefined)
+  assert.equal(lastNumber, 3)
 })

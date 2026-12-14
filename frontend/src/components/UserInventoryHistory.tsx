@@ -1,3 +1,4 @@
+import { currentUsername } from '../services/session'
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getMyInventories, Inventory } from '../services/inventory.api'
@@ -9,7 +10,7 @@ function UserInventoryHistory() {
   const [inventories, setInventories] = useState<Inventory[]>([])
   const [loading, setLoading] = useState(true)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
-  const username = localStorage.getItem('authToken') || 'Utilizator'
+  const username = currentUsername() || 'Utilizator'
 
   useEffect(() => {
     fetchInventories()

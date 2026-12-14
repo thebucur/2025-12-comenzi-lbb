@@ -1,12 +1,15 @@
 import axios from 'axios'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import AdminLogin from './components/AdminLogin'
-import AdminDashboard from './components/admin/AdminDashboard'
-import AdminOrderView from './components/admin/OrderView'
-import InventoryView from './components/admin/InventoryView'
-import OperationsDashboard from './components/admin/OperationsDashboard'
-import api, { storeOrderEditing } from './services/api'
+
+import api from './services/api'
+import { clearSession, sessionToken } from './services/session'
+
+const AdminDashboard = lazy(() => import('./components/admin/AdminDashboard'))
+const AdminOrderView = lazy(() => import('./components/admin/OrderView'))
+const InventoryView = lazy(() => import('./components/admin/InventoryView'))
+const OperationsDashboard = lazy(() => import('./components/admin/OperationsDashboard'))
 
 function AdminApp() {
   const [token, setToken] = useState(() => localStorage.getItem('adminOrderEditToken'))
@@ -41,8 +44,7 @@ function AdminApp() {
       if (controller.signal.aborted) return
 
       if (axios.isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) {
-        localStorage.removeItem('adminAuthToken')
-        storeOrderEditing(true)
+        if (sessionToken(true) === token) clearSession(true)
         setVerifiedToken(null)
         setToken(null)
         return
@@ -74,13 +76,15 @@ function AdminApp() {
 
   return (
     <Router basename="/admin">
-      <Routes>
-        <Route path="/" element={allowed ? <Navigate to="/dashboard" replace /> : <AdminLogin />} />
-        <Route path="/dashboard" element={requireAdmin(<AdminDashboard />)} />
-        <Route path="/operatiuni" element={requireAdmin(<OperationsDashboard />)} />
-        <Route path="/orders/:id" element={requireAdmin(<AdminOrderView />)} />
-        <Route path="/inventory/:id" element={requireAdmin(<InventoryView />)} />
-      </Routes>
+      <Suspense fallback={<p role="status" className="p-6">Se încarcă…</p>}>
+        <Routes>
+          <Route path="/" element={allowed ? <Navigate to="/dashboard" replace /> : <AdminLogin />} />
+          <Route path="/dashboard" element={requireAdmin(<AdminDashboard />)} />
+          <Route path="/operatiuni" element={requireAdmin(<OperationsDashboard />)} />
+          <Route path="/orders/:id" element={requireAdmin(<AdminOrderView />)} />
+          <Route path="/inventory/:id" element={requireAdmin(<InventoryView />)} />
+        </Routes>
+      </Suspense>
     </Router>
   )
 }

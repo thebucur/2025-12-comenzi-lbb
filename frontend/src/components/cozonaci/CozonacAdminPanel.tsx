@@ -1,24 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import axios from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
-import type { CozonacAdminPanelProps, CozonacItem, CozonacMovement, CozonacOrder, CozonacProduct } from './types'
-import { cozonacHourLabel, cozonacOrderHour, groupCozonacSchedule } from './schedule'
-import { formatBucharestDate, getTodayString } from '../../utils/date'
+import type { CozonacAdminPanelProps, CozonacItem, CozonacOrder } from './types'
+import {
+  deliveryDraft, dispatchSchedule, MAX_DISPATCH_ORDERS, productionPlan, requestId as createRequestId,
+  stockItems, sumItems, type Group,
+} from './schedule'
+import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
+import { openPdf } from './cozonacApi'
+import CozonacInventory from './CozonacInventory'
+import { getTodayString } from '../../utils/date'
 
-const button = 'btn-neumorphic rounded-xl px-4 py-2.5 text-sm font-bold text-secondary disabled:opacity-50'
-const primary = 'btn-active rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-50'
-const input = 'input-neumorphic w-full rounded-xl px-3 py-2 text-secondary'
-const categoryCard = 'card-neumorphic w-full p-3 sm:p-5'
-const categoryHeading = 'min-h-12 cursor-pointer rounded-lg py-3 text-lg leading-6 font-bold text-secondary focus-visible:outline focus-visible:outline-purple-700'
-const categoryBody = 'h-[min(32rem,65dvh)] overflow-auto border-t border-secondary/10 px-1 py-3 focus-visible:outline focus-visible:outline-purple-700'
-const timestamp = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', dateStyle: 'long', timeStyle: 'short' })
+const CozonacReports = lazy(() => import('./CozonacReports'))
 const auth = () => orderEditAuthorization(true)
 const formatItems = (items: CozonacItem[]) => items.map(item => `${item.quantity} × ${item.name}`).join(' · ')
-const normalizeProductName = (name: string) => name.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
 const count = (items: CozonacItem[]) => items.reduce((total, item) => total + item.quantity, 0)
 const title = (number: number) => `#${number}C`
-const dateLabel = (day: string) => formatBucharestDate(`${day}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })
 const pill = 'inline-flex shrink-0 rounded-full px-2.5 py-1 text-xs font-bold'
 const shippingStages = [
   { key: 'todo', label: 'De pregătit', color: 'bg-slate-100 text-slate-800' },
@@ -36,116 +34,6 @@ export function ShippingStatus({ order }: { order: CozonacOrder }) {
   return <span className={`${pill} ${stage.color}`}>{stage.label}</span>
 }
 
-function sumItems(items: CozonacItem[]) {
-  const grouped = new Map<string, CozonacItem>()
-  for (const item of items) grouped.set(item.key, { ...item, quantity: (grouped.get(item.key)?.quantity ?? 0) + item.quantity })
-  return [...grouped.values()]
-}
-
-function InventoryHistory({ locationId, updatedAt }: { locationId: string; updatedAt?: string }) {
-  const [history, setHistory] = useState<{ movements: CozonacMovement[]; next: string | null }>()
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [openingId, setOpeningId] = useState<string>()
-  const fetchPage = useCallback((after?: string, signal?: AbortSignal) => api.get<{ movements: CozonacMovement[]; next: string | null }>('/cozonaci/inventory-history', {
-    ...auth(), params: { locationId, after }, signal,
-  }), [locationId])
-
-  useEffect(() => {
-    const controller = new AbortController()
-    void fetchPage(undefined, controller.signal).then(({ data: result }) => {
-      if (!controller.signal.aborted) { setHistory(result); setError('') }
-    }).catch(() => { if (!controller.signal.aborted) setError('Istoricul nu s-a putut încărca.') })
-    return () => controller.abort()
-  }, [fetchPage, updatedAt])
-
-  async function older() {
-    if (!history?.next) return
-    setBusy(true)
-    try {
-      const { data: result } = await fetchPage(history.next)
-      setHistory(current => ({ movements: [...(current?.movements ?? []), ...result.movements], next: result.next }))
-      setError('')
-    } catch { setError('Pagina următoare nu s-a putut încărca.') }
-    finally { setBusy(false) }
-  }
-
-  async function inventoryPdf(movement: CozonacMovement, preview: boolean) {
-    const viewer = preview ? window.open('', '_blank') : null
-    if (viewer) viewer.opener = null
-    setOpeningId(movement.id)
-    setError('')
-    try {
-      const { data: file, headers } = await api.get<Blob>(`/cozonaci/reports/inventory/${encodeURIComponent(movement.id)}`, {
-        ...auth(), responseType: 'blob',
-      })
-      const filename = /filename="([^"]+)"/i.exec(String(headers['content-disposition'] ?? ''))?.[1] ?? 'istoric-inventar.pdf'
-      const url = URL.createObjectURL(file)
-      if (viewer && !viewer.closed) {
-        viewer.location.replace(url)
-      } else {
-        downloadPdf(url, filename)
-      }
-      window.setTimeout(() => URL.revokeObjectURL(url), 120_000)
-    } catch {
-      viewer?.close()
-      setError('Documentul de inventar nu s-a putut deschide. Încearcă din nou.')
-    } finally { setOpeningId(undefined) }
-  }
-
-  const last = history?.movements[0]
-  return <>
-    {last && <p className="text-sm text-secondary">Ultima salvare {timestamp.format(new Date(last.createdAt))}</p>}
-    <details>
-      <summary className="cursor-pointer py-2 font-semibold text-secondary">Istoric inventar</summary>
-      {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
-      {history && !last && <p className="text-sm">Nicio actualizare înregistrată.</p>}
-      {last && <ul className="divide-y divide-secondary/10 text-sm">
-        {history.movements.map(movement => (
-          <li key={movement.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-            <div>
-              <time dateTime={movement.createdAt} className="block font-bold">{timestamp.format(new Date(movement.createdAt))}</time>
-              <span>{movement.kind === 'set' ? 'Stoc fizic' : 'Producție adăugată'}</span>
-            </div>
-            <div className="flex gap-2">
-              <button type="button" className={button} disabled={Boolean(openingId)}
-                onClick={() => void inventoryPdf(movement, true)}>Vezi PDF</button>
-              <button type="button" className={button} disabled={Boolean(openingId)}
-                onClick={() => void inventoryPdf(movement, false)}>Descarcă PDF</button>
-            </div>
-          </li>
-        ))}
-      </ul>}
-      {history?.next && <button className={`${button} mt-2`} disabled={busy} onClick={() => void older()}>Arată salvări mai vechi</button>}
-    </details>
-  </>
-}
-
-async function openPdf(path: string, payload?: object) {
-  const config = { ...auth(), responseType: 'blob' as const }
-  const { data } = payload ? await api.post<Blob>(path, payload, config) : await api.get<Blob>(path, config)
-  const url = URL.createObjectURL(data)
-  const key = path.split('/').at(-1)?.slice(0, 8)
-  const filename = path.includes('summary') ? 'sumar-cozonaci.pdf'
-    : path.includes('/hour/') ? `raport-interval-cozonaci-${key}.pdf` : `fisa-livrare-${key}.pdf`
-  downloadPdf(url, filename)
-  window.setTimeout(() => URL.revokeObjectURL(url), 120_000)
-}
-
-function downloadPdf(url: string, filename: string) {
-  const link = document.createElement('a')
-  link.href = url
-  link.download = filename
-  link.click()
-}
-
-type Group = { id: string; locationId: string; locationName: string; orders: CozonacOrder[] }
-type LocationSchedule = {
-  name: string
-  days: Map<string, { group: Group; label: string }[]>
-  pending: CozonacOrder[]
-}
-
 export default function CozonacAdminPanel({ data, refresh, from, to, locationId }: CozonacAdminPanelProps) {
   const { hash } = useLocation()
   const [busy, setBusy] = useState(false)
@@ -156,24 +44,13 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
   const [free, setFree] = useState<Record<string, string>>({})
   const [freeDestination, setFreeDestination] = useState('')
   const [freeProductKey, setFreeProductKey] = useState('')
-  const [stockLocation, setStockLocation] = useState('lab')
-  const [stockAction, setStockAction] = useState<'set' | 'produce'>('set')
-  const [adjustments, setAdjustments] = useState<Record<string, string>>({})
-  const [customStock, setCustomStock] = useState<{ name: string; size: CozonacProduct['size']; quantity: string }>()
-  const [printLocations, setPrintLocations] = useState<string[]>([])
-  const [printHours, setPrintHours] = useState<string[]>([])
-  const [reportFrom, setReportFrom] = useState<string>()
-  const [reportTo, setReportTo] = useState<string>()
-  const [reportArchive, setReportArchive] = useState<'shipment' | 'hour-report'>('shipment')
-  const [reportLimit, setReportLimit] = useState(6)
+  const [reportsOpen, setReportsOpen] = useState(false)
   const [openHours, setOpenHours] = useState<string[]>([])
   const [dispatchView, setDispatchView] = useState<'hours' | 'locations'>('hours')
   const [deliverySelection, setDeliverySelection] = useState<Record<string, string>>({})
   const [removedDeliveryIds, setRemovedDeliveryIds] = useState<Set<string>>(() => new Set())
   const [generatedSheets, setGeneratedSheets] = useState<{ id: string; locationId: string }[]>([])
   const [dispatchOpen, setDispatchOpen] = useState(hash === '#cozonac-dispatch')
-  const [includeOrders, setIncludeOrders] = useState(true)
-  const [includeTotals, setIncludeTotals] = useState(true)
   const requestKeys = useRef(new Map<string, string>())
 
   useEffect(() => {
@@ -182,51 +59,13 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
 
   const sites = [{ id: 'lab', name: 'Laborator' }, ...data.locations.filter(site => site.id !== 'lab')]
   const stores = sites.filter(site => site.id !== 'lab')
-  const productsByKey = new Map<string, CozonacProduct>()
-  for (const entry of [...data.catalog, ...data.orders.flatMap(order => order.items), ...data.balances]) productsByKey.set(entry.key, entry)
-  const products = [...productsByKey.values()]
-  const remaining = data.orders.filter(order => !order.sentAt)
-  const demand = new Map(sumItems(remaining.flatMap(order => order.items)).map(item => [item.key, item.quantity]))
-  const lab = new Map(data.balances.filter(stock => stock.locationId === 'lab').map(stock => [stock.key, stock.quantity]))
-  const deficits = data.balances.filter(stock => stock.quantity < 0 && stock.locationId !== 'lab')
+  const { products, productsByKey, demand, lab, deficits } = useMemo(
+    () => productionPlan(data.catalog, data.orders, data.balances), [data],
+  )
   const today = getTodayString()
-  const itemsByHour = new Map<string, CozonacItem[]>()
-  for (const order of data.orders) {
-    const key = `${order.pickupDay}/${cozonacOrderHour(order.pickupTime)}`
-    const items = itemsByHour.get(key) ?? []
-    items.push(...order.items)
-    itemsByHour.set(key, items)
-  }
-  const days = groupCozonacSchedule(data.orders.filter(order => !locationId || order.locationId === locationId), undefined, today)
-  const groups = new Map<string, Group>()
-  const hoursByDay = days.map(({ day, hours }) => ({
-    day, hours: hours.map(hour => {
-      const id = `${day}/${hour.key}`
-      const locations = new Map<string, Group>()
-      for (const order of hour.orders) {
-        const groupId = `${id}/${order.locationId}`
-        const group = locations.get(order.locationId) ?? { id: groupId, locationId: order.locationId, locationName: order.locationName, orders: [] }
-        group.orders.push(order)
-        locations.set(order.locationId, group)
-        groups.set(groupId, group)
-      }
-      return { ...hour, id, totals: sumItems(itemsByHour.get(id) ?? []),
-        locations: [...locations.values()].sort((a, b) => a.locationName.localeCompare(b.locationName, 'ro')) }
-    }),
-  }))
-  const schedulesByLocation = new Map<string, LocationSchedule>()
-  for (const { day, hours } of hoursByDay) {
-    for (const hour of hours) {
-      for (const group of hour.locations) {
-        const schedule: LocationSchedule = schedulesByLocation.get(group.locationId) ?? { name: group.locationName, days: new Map(), pending: [] }
-        const shifts = schedule.days.get(day) ?? []
-        shifts.push({ group, label: hour.label })
-        schedule.days.set(day, shifts)
-        schedule.pending.push(...group.orders.filter(order => !order.sentAt))
-        schedulesByLocation.set(group.locationId, schedule)
-      }
-    }
-  }
+  const { groups, hoursByDay, schedulesByLocation } = useMemo(
+    () => dispatchSchedule(data.orders, locationId, today), [data.orders, locationId, today],
+  )
   const freeSite = stores.find(site => site.id === freeDestination)
   const freeProduct = productsByKey.get(freeProductKey)
   const freeGroup: Group | undefined = freeSite ? { id: 'free', locationId: freeSite.id, locationName: freeSite.name, orders: [] } : undefined
@@ -236,61 +75,16 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
   const localAvailability = new Map(data.balances.filter(stock => stock.locationId === active?.locationId).map(stock => [stock.key, stock.quantity]))
   const preparedAlreadyDelivered = preparedOrders.some(order => order.deliveredAt)
   const canAllocate = Boolean(active && active.locationId !== 'lab' && preparedOrders.length && !preparedAlreadyDelivered && preparedTotals.every(item => (localAvailability.get(item.key) ?? 0) >= item.quantity))
-  const currentStock = data.balances.filter(stock => stock.locationId === stockLocation)
-  const currentHistory = data.movements.filter(movement => movement.locationId === stockLocation)
-  const lastInventorySave = currentHistory.find(movement => movement.kind === 'set' || movement.kind === 'produce')
-
-  const toItems = (values: Record<string, string>, allowZero = false) => products.flatMap(product => {
-    const raw = values[product.key]
-    const quantity = Number(raw)
-    return raw !== undefined && raw.trim() && Number.isInteger(quantity) && (allowZero ? quantity >= 0 : quantity > 0)
-      ? [{ ...product, quantity }] : []
-  })
-
-  const customName = customStock?.name.trim() ?? ''
-  const customQuantity = Number(customStock?.quantity)
-  const quantityMinimum = stockAction === 'set' ? 0 : 1
-  const alreadyListed = customStock && customName && products.some(product =>
-    normalizeProductName(product.name) === normalizeProductName(customName) &&
-    (product.size === customStock.size || !product.key.startsWith('custom:')),
-  )
-  const quantityValid = Boolean(customStock?.quantity.trim()) && Number.isInteger(customQuantity) &&
-    customQuantity >= quantityMinimum && customQuantity <= 10000
-  const customItem = customStock && customName && !alreadyListed && quantityValid
-    ? { name: customName, size: customStock.size, quantity: customQuantity }
-    : null
-  const inventoryItems = toItems(adjustments, stockAction === 'set')
-  const deliverySheets = data.dispatches.filter(batch => batch.snapshot.type === 'delivery-sheet')
-  const individualShipments = data.dispatches.filter(batch => batch.snapshot.type === 'shipment')
-  const archive = reportArchive === 'shipment' ? deliverySheets : data.dispatches.filter(batch => batch.snapshot.type === 'hour-report')
-  const attachedFreeLots = new Set(deliverySheets.flatMap(batch => batch.snapshot.freeShipmentIds ?? []))
-  const deliveryGroups = new Map<string, string[]>()
-  for (const [id, location] of Object.entries(deliverySelection)) {
-    const orders = deliveryGroups.get(location) ?? []
-    orders.push(id)
-    deliveryGroups.set(location, orders)
-  }
-  const pendingFreeLots = individualShipments.filter(batch => batch.snapshot.freeItems.length > 0 && !attachedFreeLots.has(batch.id))
-  if (!deliveryGroups.size) {
-    for (const batch of pendingFreeLots) deliveryGroups.set(batch.locationId, [])
-  }
-  const freeLotsForDelivery = pendingFreeLots.filter(batch => deliveryGroups.has(batch.locationId)).length
+  const deliveryGroups = deliveryDraft(deliverySelection, data.freeShipments)
+  const freeLotsForDelivery = [...deliveryGroups.values()].reduce((count, group) => count + group.freeShipmentIds.length, 0)
   const deliveryCount = Object.keys(deliverySelection).length
-  const summaryFrom = reportFrom ?? from
-  const summaryTo = reportTo ?? to
-  const invalidSummaryRange = Boolean(summaryFrom && summaryTo && summaryFrom > summaryTo)
-
-  function chooseArchive(next: typeof reportArchive) {
-    setReportArchive(next)
-    setReportLimit(6)
-  }
 
   async function generateDeliverySheet() {
     const created: typeof generatedSheets = []
     const failures: string[] = []
-    for (const [locationId, ids] of deliveryGroups) {
+    for (const [locationId, { ids, freeShipmentIds }] of deliveryGroups) {
       try {
-        const { id } = await postWithRequestId('reports/delivery', { locationId, ids: [...ids].sort() })
+        const { id } = await postWithRequestId('reports/delivery', { locationId, ids: [...ids].sort(), freeShipmentIds })
         created.push({ id, locationId })
         setDeliverySelection(current => {
           const next = { ...current }
@@ -351,7 +145,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
 
   async function postWithRequestId(path: string, payload: object) {
     const fingerprint = JSON.stringify([path, payload])
-    const requestId = requestKeys.current.get(fingerprint) ?? crypto.randomUUID()
+    const requestId = requestKeys.current.get(fingerprint) ?? createRequestId()
     requestKeys.current.set(fingerprint, requestId)
     const { data: result } = await api.post<{ id: string }>(`/cozonaci/${path}`, { ...payload, requestId }, auth())
     requestKeys.current.delete(fingerprint)
@@ -379,7 +173,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
   async function send(allocate: boolean) {
     if (!active) return
     const path = allocate ? 'allocate' : 'dispatch'
-    const freeItems = allocate ? [] : toItems(free)
+    const freeItems = allocate ? [] : stockItems(products, free)
     const ids = preparedOrders.map(order => order.id).sort()
     await postWithRequestId(path, { ids, locationId: active.locationId, freeItems })
     if (!allocate && preparedOrders.length) selectDeliveryOrders(preparedOrders, true)
@@ -405,6 +199,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
   }
 
   function renderGroup(group: Group, label: string, byLocation = false) {
+    if (group.batch) label += ` · ${group.batch} · ${group.orders.length} ${group.orders.length === 1 ? 'comandă' : 'comenzi'}`
     const expanded = groupId === group.id
     const pending = group.orders.filter(order => !order.sentAt)
     const deliverySelected = group.orders.filter(order => deliverySelection[order.id]).length
@@ -533,6 +328,8 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
             <span>{deliveryCount === 1 ? '1 comandă selectată' : `${deliveryCount} comenzi selectate`}</span>
             {freeLotsForDelivery > 0 && <span> · {freeLotsForDelivery === 1 ? '1 lot la liber' : `${freeLotsForDelivery} loturi la liber`}</span>}
             {deliveryGroups.size > 1 && <span> · {deliveryGroups.size} destinații</span>}
+            {freeLotsForDelivery > 0 && [...deliveryGroups].map(([siteId, { freeShipmentIds }]) => freeShipmentIds.length > 0 &&
+              <span key={siteId} className="block text-xs">{sites.find(site => site.id === siteId)?.name ?? siteId} · {freeShipmentIds.length} {freeShipmentIds.length === 1 ? 'lot la liber' : 'loturi la liber'}</span>)}
           </p>}
           {feedback('delivery')}
           {generatedSheets.length > 0 && <ul className="flex flex-wrap gap-2">
@@ -549,6 +346,9 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
           <button type="button" className={dispatchView === 'locations' ? primary : button}
             aria-pressed={dispatchView === 'locations'} onClick={() => setDispatchView('locations')}>Pe locații</button>
         </div>
+        <p className="text-sm text-secondary/80">
+          Pregătirea, expedierea și retragerea se fac pe loturi de cel mult {MAX_DISPATCH_ORDERS} de comenzi. Alege separat fiecare lot.
+        </p>
         {!hoursByDay.length && <p className="text-secondary">Nu sunt comenzi pentru filtrele alese.</p>}
         {dispatchView === 'hours' ? <div className="space-y-5">
           {hoursByDay.map(({ day, hours }) => <section key={day} aria-label={dateLabel(day)} className="space-y-2">
@@ -628,8 +428,8 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
                   value={free[freeProduct.key] ?? ''} onChange={event => setFree({ ...free, [freeProduct.key]: event.target.value })} />
               </label>}
               <div className="flex flex-wrap items-center gap-3">
-                <button className={primary} disabled={busy || !toItems(free).length} onClick={() => void action(() => send(false), 'Lotul la liber a fost trimis.')}>Trimite lotul la liber</button>
-                <strong className="text-sm text-secondary">Total {count(toItems(free))} buc.</strong>
+                <button className={primary} disabled={busy || !stockItems(products, free).length} onClick={() => void action(() => send(false), 'Lotul la liber a fost trimis.')}>Trimite lotul la liber</button>
+                <strong className="text-sm text-secondary">Total {count(stockItems(products, free))} buc.</strong>
               </div>
               <p className="text-sm text-secondary/80">După trimitere, lotul intră automat în următoarea fișă generată pentru această cofetărie.</p>
               {feedback('free')}
@@ -662,140 +462,18 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
       <details className={categoryCard}>
         <summary className={categoryHeading}><h2 className="inline">Inventar și stoc la liber</h2></summary>
         <div className={`${categoryBody} space-y-3`} tabIndex={0} role="region" aria-label="Inventar și stoc la liber">
-        <details>
-          <summary className="cursor-pointer py-2 font-semibold text-secondary">Stocul la liber din cofetării</summary>
-          <ul className="space-y-2 py-2 text-sm">
-            {sites.filter(site => site.id !== 'lab').map(site => {
-              const rows = data.balances.filter(stock => stock.locationId === site.id && stock.quantity !== 0)
-              return <li key={site.id}><strong>{site.name}</strong> · {rows.length ? formatItems(rows) : '0 disponibile'}</li>
-            })}
-          </ul>
-        </details>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-sm font-bold">Locație<select className={input} value={stockLocation} onChange={event => {
-            setStockLocation(event.target.value); setStockAction('set'); setAdjustments({}); setCustomStock(undefined)
-          }}>
-            {sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
-          </select></label>
-          <label className="text-sm font-bold">Operațiune<select className={input} value={stockAction} onChange={event => { setStockAction(event.target.value as 'set' | 'produce'); setAdjustments({}) }}>
-            <option value="set">Setează stocul fizic</option>{stockLocation === 'lab' && <option value="produce">Adaugă producție</option>}
-          </select></label>
-        </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {products.map(product => <label key={product.key} className="text-sm font-semibold">{product.name} <span className="font-normal">({currentStock.find(row => row.key === product.key)?.quantity ?? 0})</span><input className={input} type="number" min="0" step="1" value={adjustments[product.key] ?? ''} onChange={event => setAdjustments({ ...adjustments, [product.key]: event.target.value })} /></label>)}
-        </div>
-        {customStock ? <fieldset className="min-w-0 space-y-3 rounded-xl border border-secondary/15 p-3">
-          <legend className="px-1 text-sm font-bold">Sortiment nou</legend>
-          <label className="block text-sm font-semibold">Numele sortimentului
-            <input className={input} maxLength={100} value={customStock.name} disabled={busy}
-              onChange={event => setCustomStock({ ...customStock, name: event.target.value })} />
-          </label>
-          {alreadyListed && <p className="text-sm text-red-800">Sortimentul există deja. Introdu cantitatea în lista de mai sus.</p>}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div role="group" aria-label="Mărime">
-              <p className="mb-1 text-sm font-semibold">Mărime</p>
-              <div className="flex flex-wrap gap-2">
-                {([{ size: 'large', label: 'Mare' }, { size: 'small', label: 'Mic' }] as const).map(({ size, label }) => (
-                  <button type="button" key={size} className={customStock.size === size ? primary : button}
-                    aria-pressed={customStock.size === size} disabled={busy}
-                    onClick={() => setCustomStock({ ...customStock, size })}>{label}</button>
-                ))}
-              </div>
-            </div>
-            <label className="text-sm font-semibold">Cantitate sortiment nou
-              <input className={input} type="number" inputMode="numeric" min={quantityMinimum} max="10000" step="1"
-                value={customStock.quantity} disabled={busy}
-                onChange={event => setCustomStock({ ...customStock, quantity: event.target.value })} />
-            </label>
-          </div>
-          {customStock.quantity && !quantityValid && <p className="text-sm text-red-800">Introdu o cantitate între {quantityMinimum} și 10.000.</p>}
-          <button type="button" className={button} disabled={busy} onClick={() => setCustomStock(undefined)}>Anulează sortimentul</button>
-        </fieldset> : <button type="button" className={button} disabled={busy}
-          onClick={() => setCustomStock({ name: '', size: 'large', quantity: '' })}>Adaugă sortiment manual</button>}
-        <button type="button" className={primary} disabled={busy || (customStock ? !customItem : !inventoryItems.length)} onClick={() => void action(async () => {
-          const items = customItem ? [...inventoryItems, customItem] : inventoryItems
-          await api.post('/cozonaci/stock', { locationId: stockLocation, kind: stockAction, items }, auth())
-          setAdjustments({})
-          setCustomStock(undefined)
-          await refresh()
-        }, 'Inventarul a fost actualizat.')}>Actualizează inventarul</button>
-        <InventoryHistory key={stockLocation} locationId={stockLocation} updatedAt={lastInventorySave?.createdAt} />
+          <CozonacInventory sites={sites} products={products} balances={data.balances} refresh={refresh} />
         </div>
       </details>
 
-      <details className={categoryCard}>
+      <details className={categoryCard} onToggle={event => {
+        if (event.currentTarget === event.target) setReportsOpen(event.currentTarget.open)
+      }}>
         <summary className={categoryHeading}><h2 className="inline">Rapoarte</h2></summary>
         <div className={`${categoryBody} space-y-4`} tabIndex={0} role="region" aria-label="Rapoarte">
-        <fieldset className="grid gap-3 sm:grid-cols-2">
-          <legend className="mb-2 text-sm font-bold">Perioada sumarului</legend>
-          <label className="block min-w-0 text-sm font-semibold">De la
-            <input type="date" className={`${input} mt-1 min-h-11 min-w-0`} value={summaryFrom}
-              onChange={event => setReportFrom(event.target.value)} />
-          </label>
-          <label className="block min-w-0 text-sm font-semibold">Până la
-            <input type="date" className={`${input} mt-1 min-h-11 min-w-0`} value={summaryTo}
-              onChange={event => setReportTo(event.target.value)} />
-          </label>
-        </fieldset>
-        {invalidSummaryRange && <p role="alert" className="text-sm text-red-800">Data de început trebuie să fie înaintea datei de sfârșit.</p>}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-sm text-secondary">{summaryFrom ? dateLabel(summaryFrom) : 'Oricând'} – {summaryTo ? dateLabel(summaryTo) : 'oricând'}</p>
-          <button type="button" className={primary} disabled={busy || invalidSummaryRange || (!includeOrders && !includeTotals)}
-            onClick={() => void action(() => openPdf('/cozonaci/reports/summary', {
-              from: summaryFrom, to: summaryTo, locationIds: printLocations, hours: printHours.map(hour => hour ? Number(hour) : null),
-              includeOrders, includeTotals,
-            }), undefined, 'reports')}>Descarcă sumarul PDF</button>
-        </div>
-        <details className="rounded-xl border border-secondary/15 p-3">
-          <summary className="cursor-pointer font-semibold">Filtre pentru sumar</summary>
-          <div className="mt-3 space-y-3">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <fieldset className="rounded-xl border border-secondary/15 p-3 text-sm"><legend className="px-2 font-bold">Locații</legend>
-            {sites.map(site => <label key={site.id} className="flex gap-2 py-1"><input type="checkbox" checked={printLocations.includes(site.id)} onChange={event => setPrintLocations(event.target.checked ? [...printLocations, site.id] : printLocations.filter(id => id !== site.id))} />{site.name}</label>)}
-          </fieldset>
-          <fieldset className="rounded-xl border border-secondary/15 p-3 text-sm"><legend className="px-2 font-bold">Intervale</legend>
-            {[...new Set(data.orders.map(order => cozonacOrderHour(order.pickupTime)))].sort((a, b) => (a || '24').localeCompare(b || '24')).map(hour => <label key={hour} className="flex gap-2 py-1"><input type="checkbox" checked={printHours.includes(hour)} onChange={event => setPrintHours(event.target.checked ? [...printHours, hour] : printHours.filter(value => value !== hour))} />{cozonacHourLabel(hour)}</label>)}
-          </fieldset>
-        </div>
-        <p className="text-sm text-secondary">Selecția goală include toate locațiile sau toate intervalele.</p>
-        <div className="flex flex-wrap gap-4 text-sm font-semibold"><label><input type="checkbox" checked={includeOrders} onChange={event => setIncludeOrders(event.target.checked)} /> Lista comenzilor</label><label><input type="checkbox" checked={includeTotals} onChange={event => setIncludeTotals(event.target.checked)} /> Totaluri pe sortiment</label></div>
-          </div>
-        </details>
-        {feedback('reports')}
-        <div className="flex flex-wrap gap-2 border-t border-secondary/10 pt-3" role="group" aria-label="Tipul documentului">
-          <button type="button" className={reportArchive === 'shipment' ? primary : button}
-            aria-pressed={reportArchive === 'shipment'} onClick={() => chooseArchive('shipment')}>Fișe de livrare</button>
-          <button type="button" className={reportArchive === 'hour-report' ? primary : button}
-            aria-pressed={reportArchive === 'hour-report'} onClick={() => chooseArchive('hour-report')}>Rapoarte pe ore</button>
-        </div>
-        <div className="space-y-2">
-          {!archive.length && <p className="text-sm text-secondary/80">{reportArchive === 'shipment' ? 'Nu sunt loturi expediate.' : 'Nu sunt rapoarte pe ore.'}</p>}
-          {archive.slice(0, reportLimit).map(batch => {
-            const hourReport = batch.snapshot.type === 'hour-report'
-            const firstOrder = batch.snapshot.orders[0]
-            const label = hourReport && firstOrder
-              ? `${dateLabel(firstOrder.pickupDay)} · ${cozonacHourLabel(cozonacOrderHour(firstOrder.pickupTime))}`
-              : batch.locationName
-            return <div key={batch.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-secondary/10 pb-2 text-sm">
-              <span>{label} · {timestamp.format(new Date(batch.createdAt))}</span>
-              <button type="button" className={button} disabled={busy}
-                onClick={() => void action(() => openPdf(`/cozonaci/reports/${hourReport ? 'hour' : 'delivery'}/${batch.id}`), undefined, 'reports')}>
-                {hourReport ? 'Descarcă raportul' : 'Descarcă fișa'}
-              </button>
-            </div>
-          })}
-          {reportLimit < archive.length && <button type="button" className={button} onClick={() => setReportLimit(limit => limit + 6)}>Arată mai multe</button>}
-        </div>
-        {reportArchive === 'shipment' && individualShipments.length > 0 && <details className="border-t border-secondary/10 pt-2">
-          <summary className="cursor-pointer text-sm font-semibold">Rapoarte de lot individuale</summary>
-          <ul className="divide-y divide-secondary/10 text-sm">
-            {individualShipments.map(batch => <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
-              <span>{batch.locationName} · {timestamp.format(new Date(batch.createdAt))}</span>
-              <button type="button" className={button} disabled={busy}
-                onClick={() => void action(() => openPdf(`/cozonaci/reports/dispatch/${batch.id}`), undefined, 'reports')}>Descarcă raportul lotului</button>
-            </li>)}
-          </ul>
-        </details>}
+          {reportsOpen && <Suspense fallback={<p role="status">Se încarcă rapoartele…</p>}>
+            <CozonacReports from={from} to={to} sites={sites} />
+          </Suspense>}
         </div>
       </details>
     </div>

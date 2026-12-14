@@ -1,3 +1,4 @@
+import { currentUsername } from '../services/session'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import ProgressStepper from './ProgressStepper'
@@ -7,9 +8,10 @@ import Screen3Decor from './screens/Screen3Decor'
 import Screen4Finalizare from './screens/Screen4Finalizare'
 import { useOrder } from '../context/OrderContext'
 import { isCakeStarted } from '../utils/cakeOrder'
+import { cancelPhotoSessions } from '../services/photoUpload'
 
 type WizardProps = {
-  onLogout?: () => void
+  onLogout?: () => Promise<boolean>
 }
 
 function Wizard({ onLogout }: WizardProps) {
@@ -28,7 +30,7 @@ function Wizard({ onLogout }: WizardProps) {
     ? Boolean(selectedAdditionalCake.details?.decoration?.coating && selectedAdditionalCake.details.decoration.decorType)
     : validateStep(step)
   const reviewActionLabel = currentStep === 2 && requestedCake && !orderStepIsValid(3) ? 'Continuă la decor' : 'GATA!'
-  const username = localStorage.getItem('authToken')
+  const username = currentUsername()
   const isLocalTest = import.meta.env.DEV && window.location.hostname === '127.0.0.1' &&
     (username === 'TEST-LOCAL' || sessionStorage.getItem('lbbLocalTestUser') === username && Boolean(username))
   const [showResetModal, setShowResetModal] = useState(false)
@@ -94,11 +96,11 @@ function Wizard({ onLogout }: WizardProps) {
     else setSearchParams({ step: '4' })
   }
 
-  const handleLogout = (e?: React.MouseEvent) => {
+  const handleLogout = async (e?: React.MouseEvent) => {
     e?.preventDefault()
     e?.stopPropagation()
     // Call parent logout handler to update App state
-    onLogout?.()
+    if (onLogout && !await onLogout()) return
     // Navigate to login - the route guard will handle redirect if needed
     navigate('/login', { replace: true })
   }
@@ -119,16 +121,11 @@ function Wizard({ onLogout }: WizardProps) {
   }
 
   const handleConfirmReset = () => {
-    // Clear the upload session ID to stop photo polling
-    localStorage.removeItem('currentUploadSession')
-    
-    // Dispatch event to signal session cleared (so Screen3Decor can stop polling)
-    window.dispatchEvent(new CustomEvent('uploadSessionCleared'))
-    
-    // Explicitly clear photos first, then reset the order
-    updateOrder({ photos: [], otherProductPhotos: [], foaieDeZaharPhoto: null })
-    
-    // Reset the order (clears all order data)
+    if (!order.orderNumber) {
+      const sessions = order.cakes.map(cake => cake.id)
+      if (order.uploadSessionId) sessions.push(order.uploadSessionId)
+      void cancelPhotoSessions(sessions)
+    }
     resetOrder()
     
     // Navigate back to step 1

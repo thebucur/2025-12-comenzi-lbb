@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import api, { storeOrderEditing } from '../services/api'
+import api, { storeSession } from '../services/api'
 
 function AdminLogin() {
   const navigate = useNavigate()
@@ -17,7 +17,7 @@ function AdminLogin() {
 
     try {
       const response = await api.post('/auth/login', { username, password, loginContext: 'admin' })
-      const { user, token, orderEditToken, orderEditing, adminAccess } = response.data
+      const { orderEditToken, adminAccess } = response.data
       if (!adminAccess) {
         setError('Panoul de administrare este disponibil administratorului.')
         return
@@ -28,8 +28,7 @@ function AdminLogin() {
         return
       }
 
-      localStorage.setItem('adminAuthToken', token || user.username)
-      storeOrderEditing(true, orderEditToken, orderEditing)
+      storeSession(true, orderEditToken)
       
       // Dispatch custom event to trigger auth state update
       window.dispatchEvent(new Event('adminAuthChange'))

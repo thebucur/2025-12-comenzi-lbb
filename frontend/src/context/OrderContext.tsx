@@ -3,10 +3,11 @@ import { createContext, useCallback, useContext, useState, ReactNode } from 'rea
 import { Order, OrderCake, OrderContextType } from '../types/order.types'
 import { orderStep2SortimentValid } from '../utils/cakeOrder'
 import { isCompletePhoneNumber } from '../utils/phone'
+import { newOrderId } from '../utils/photoUpload'
 
 export function makeEmptyCake(): OrderCake {
   return {
-    id: crypto.randomUUID(),
+    id: newOrderId(),
     cakeType: null,
     customCakeType: '',
     weight: null,
@@ -18,7 +19,7 @@ export function makeEmptyCake(): OrderCake {
 
 function freshOrder(): Order {
   return {
-    idempotencyKey: crypto.randomUUID(),
+    idempotencyKey: newOrderId(),
     deliveryMethod: null,
     location: null,
     address: '',

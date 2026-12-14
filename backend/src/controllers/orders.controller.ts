@@ -1,175 +1,33 @@
+import { createHash } from 'node:crypto'
 import { Request, Response } from 'express'
 import prisma from '../lib/prisma'
-import { linkSessionToOrder, PhotoSessionConflict, sessionHasOtherProductPhotos } from './upload.controller'
+import { linkSessionToOrder, PhotoSessionConflict } from './upload.controller'
 import type { AuthRequest } from '../middleware/auth.middleware'
 import { getBucharestTodayString } from '../utils/date'
-import { normalizePhoneDigits, isValidTenDigitPhone } from '../utils/phone'
-import { InvalidCakeDetails, normalizeCakeDetails, type CakeDetails } from '../utils/cakeDetails'
-
-interface IncomingCake {
-  cakeType?: string | null
-  weight?: string | null
-  customWeight?: string | null
-  shape?: string | null
-  floors?: string | null
-  position?: number
-  details?: CakeDetails
-  photoKey?: string
-}
-
-const REQUIRED_FIELD_LABELS: Record<string, string> = {
-  deliveryMethod: 'Metodă de livrare',
-  staffName: 'Nume angajat',
-  clientName: 'Nume client',
-  pickupDate: 'Data ridicării',
-  coating: 'Îmbrăcăminte',
-  decorType: 'Tip decor',
-  otherProducts: 'Alte produse',
-}
-
-function normalizeCakeFields(v: Record<string, unknown>, position: number): IncomingCake | null {
-  const cakeType = v.cakeType != null && String(v.cakeType).trim() !== '' ? String(v.cakeType) : null
-  const weight = v.weight != null && String(v.weight).trim() !== '' ? String(v.weight) : null
-  const customWeight = v.customWeight != null && String(v.customWeight).trim() !== '' ? String(v.customWeight) : null
-  const shape = v.shape != null && String(v.shape).trim() !== '' ? String(v.shape) : null
-  const floors = v.floors != null && String(v.floors).trim() !== '' ? String(v.floors) : null
-  if (!cakeType && !weight && !customWeight && !shape && !floors) return null
-  if (v.photoKey != null && (typeof v.photoKey !== 'string' || !/^[\da-f-]{36}$/i.test(v.photoKey))) {
-    throw new InvalidCakeDetails(`Sesiune foto invalidă pentru tortul ${position}.`)
-  }
-  return {
-    cakeType,
-    weight,
-    customWeight,
-    shape,
-    floors,
-    position: typeof v.position === 'number' ? v.position : position,
-    details: normalizeCakeDetails(v.details, position),
-    photoKey: typeof v.photoKey === 'string' ? v.photoKey : undefined,
-  }
-}
-
-function normalizeCakesFromArray(raw: unknown): IncomingCake[] {
-  if (!Array.isArray(raw)) return []
-  return raw
-    .map((c, idx) => (c && typeof c === 'object' ? normalizeCakeFields(c as Record<string, unknown>, idx + 1) : null))
-    .filter((c): c is IncomingCake => c !== null)
-}
-
-/** Accepts multi-cake `cakes[]` and legacy single-cake root fields from older frontends. */
-function normalizeCakes(orderData: Record<string, unknown>): IncomingCake[] {
-  const fromArray = normalizeCakesFromArray(orderData.cakes)
-  if (fromArray.length > 0) return fromArray
-
-  const legacyNoCake =
-    orderData.noCake === true ||
-    orderData.noCake === 'true' ||
-    orderData.noCake === 1 ||
-    orderData.noCake === '1'
-  if (legacyNoCake) return []
-
-  const legacy = normalizeCakeFields(orderData, 1)
-  return legacy ? [legacy] : []
-}
+import { CozonacInputError } from '../utils/cozonacOrders'
+import { deliveryWhere } from '../utils/orderDeliveries'
+import { InvalidCakeDetails } from '../utils/cakeDetails'
+import { normalizeOrderCakes, normalizeOrderFields, requireOrderContent, validateCakeDates } from '../utils/orderValidation'
 
 export const createOrder = async (req: Request, res: Response) => {
   try {
     const orderData = req.body
-    
-    const cakes = normalizeCakes(orderData as Record<string, unknown>)
+    if (!orderData || typeof orderData !== 'object' || Array.isArray(orderData)) {
+      throw new InvalidCakeDetails('Datele comenzii sunt invalide.')
+    }
+    // Older clients send a single cake at the top level.
+    const legacyCake = ![true, 'true', 1, '1'].includes(orderData.noCake) &&
+      (orderData.cakeType || orderData.weight || orderData.shape || orderData.floors || orderData.customWeight)
+    const cakes = normalizeOrderCakes(orderData.cakes ?? (legacyCake ? [orderData] : []))
+    const fields = normalizeOrderFields(orderData, cakes)
+    validateCakeDates(cakes, fields.pickupDate)
     const cakePhotoKeys = cakes.flatMap(cake => cake.photoKey ? [cake.photoKey] : [])
     if (new Set(cakePhotoKeys).size !== cakePhotoKeys.length || cakePhotoKeys.includes(orderData.uploadSessionId)) {
       return res.status(400).json({ error: 'Fiecare tort trebuie să aibă propria sesiune foto.' })
     }
-    const hasAnyCake = cakes.length > 0
-
-    // Validate required fields
-    const baseRequiredFields = [
-      'deliveryMethod',
-      'staffName',
-      'clientName',
-      'pickupDate',
-    ]
-
-    const requiredFields = hasAnyCake
-      ? [...baseRequiredFields, 'coating', 'decorType']
-      : [...baseRequiredFields]
-
-    let missingFields = requiredFields.filter((field) => {
-      const value = orderData[field]
-      return value === null || value === undefined || value === ''
-    })
-
-    const hasOtherProductsText = Boolean(
-      orderData.otherProducts && String(orderData.otherProducts).trim() !== '',
-    )
-    const hasOtherProductPhotos = await sessionHasOtherProductPhotos(orderData.uploadSessionId)
-
-    if (!hasAnyCake && !hasOtherProductsText && !hasOtherProductPhotos) {
-      missingFields = [...missingFields, 'otherProducts']
-    }
-
-    if (missingFields.length > 0) {
-      console.error('Missing required fields:', missingFields)
-      const missingLabels = missingFields.map((f) => REQUIRED_FIELD_LABELS[f] ?? f)
-      return res.status(400).json({
-        error: 'Missing required fields',
-        missingFields,
-        message: `Lipsesc câmpuri obligatorii: ${missingLabels.join(', ')}`,
-      })
-    }
-
-    const phoneDigits = normalizePhoneDigits(String(orderData.phoneNumber ?? ''))
-    if (phoneDigits && !isValidTenDigitPhone(phoneDigits)) {
-      return res.status(400).json({
-        error: 'Invalid phoneNumber',
-        message: 'Numărul de telefon trebuie să înceapă cu 07 și să aibă 10 cifre.',
-      })
-    }
-
-    // Validate colors is an array
-    if (orderData.colors && !Array.isArray(orderData.colors)) {
-      console.error('Invalid colors field:', orderData.colors)
-      return res.status(400).json({
-        error: 'Invalid colors field',
-        message: 'Câmpul "colors" trebuie să fie un array.',
-      })
-    }
-
-    // Validate pickupDate is a valid date
-    if (!orderData.pickupDate) {
-      console.error('Missing pickupDate')
-      return res.status(400).json({
-        error: 'Missing pickupDate',
-        message: 'Data ridicării este obligatorie.',
-      })
-    }
-
-    const pickupDateObj = new Date(orderData.pickupDate)
-    if (isNaN(pickupDateObj.getTime())) {
-      console.error('Invalid pickupDate:', orderData.pickupDate)
-      return res.status(400).json({
-        error: 'Invalid pickupDate',
-        message: 'Data ridicării este invalidă.',
-      })
-    }
-
-    // Reject pickup dates in the past (compare in Bucharest timezone)
-    const todayStr = getBucharestTodayString()
-    const pickupStr = pickupDateObj.toISOString().slice(0, 10)
-    if (pickupStr < todayStr) {
-      console.error('pickupDate in the past:', pickupStr, 'today:', todayStr)
-      return res.status(400).json({
-        error: 'pickupDate in the past',
-        message: 'Data ridicării nu poate fi în trecut.',
-      })
-    }
-    if (cakes.some(cake => cake.details?.delivery && cake.details.delivery.pickupDate < todayStr)) {
-      return res.status(400).json({ error: 'Data livrării pentru un tort nu poate fi în trecut.' })
-    }
-
     const idempotencyKey = orderData.idempotencyKey ? String(orderData.idempotencyKey).trim() : null
     const photoSessions = [...cakePhotoKeys, ...(orderData.uploadSessionId ? [String(orderData.uploadSessionId)] : [])].sort()
+    const requestHash = createHash('sha256').update(JSON.stringify([fields, cakes, photoSessions])).digest('hex')
     const withPhotos = { photos: true, cakes: { orderBy: { position: 'asc' as const } } }
 
     const orderWithPhotos = await prisma.$transaction(async tx => {
@@ -178,7 +36,12 @@ export const createOrder = async (req: Request, res: Response) => {
       const counter = await tx.orderCounter.update({ where: { id: 'global-counter' }, data: { lastOrder: { increment: 0 } } })
       if (idempotencyKey) {
         const existing = await tx.order.findUnique({ where: { idempotencyKey }, include: withPhotos })
-        if (existing) return existing
+        if (existing) {
+          if (existing.createdById !== req.user!.id || existing.requestHash !== requestHash) {
+            throw new PhotoSessionConflict('Cererea a fost deja salvată. Verifică istoricul înainte de a modifica datele.')
+          }
+          return existing
+        }
       }
 
       const [orderMax, counterMax] = await Promise.all([
@@ -188,36 +51,13 @@ export const createOrder = async (req: Request, res: Response) => {
       const nextOrderNumber = Math.max(counter.lastOrder, orderMax._max.orderNumber ?? 0, counterMax._max.lastOrder ?? 0) + 1
       await tx.orderCounter.update({ where: { id: 'global-counter' }, data: { lastOrder: nextOrderNumber } })
 
-      // Prepare order data for creation
-      const createdByUsername = orderData.createdByUsername ? String(orderData.createdByUsername).trim() : null
-      console.log('[createOrder] Setting createdByUsername:', createdByUsername)
-
-      if (!createdByUsername || createdByUsername === '') {
-        console.warn('[createOrder] WARNING: createdByUsername is missing or empty! Order will not appear in user history.')
-      }
-      
       const createdOrder = await tx.order.create({
         data: {
           orderNumber: nextOrderNumber,
-          idempotencyKey: idempotencyKey || undefined,
-          deliveryMethod: String(orderData.deliveryMethod),
-          location: orderData.location ? String(orderData.location) : null,
-          address: orderData.address ? String(orderData.address) : null,
-          staffName: String(orderData.staffName),
-          clientName: String(orderData.clientName).trim(),
-          phoneNumber: phoneDigits,
-          pickupDate: pickupDateObj,
-          pickupTime: orderData.pickupTime ? String(orderData.pickupTime) : null,
-          tomorrowVerification: Boolean(orderData.tomorrowVerification),
-          advance: orderData.advance ? parseFloat(orderData.advance.toString()) : null,
-          otherProducts: orderData.otherProducts ? String(orderData.otherProducts) : null,
-          coating: orderData.coating ? String(orderData.coating) : null,
-          colors: Array.isArray(orderData.colors) ? orderData.colors.map((c: unknown) => String(c)) : [],
-          decorType: orderData.decorType ? String(orderData.decorType) : null,
-          decorDetails: orderData.decorDetails ? String(orderData.decorDetails) : null,
-          observations: orderData.observations ? String(orderData.observations) : null,
-          hasPastry: Boolean(orderData.hasPastry),
-          createdByUsername: createdByUsername,
+          idempotencyKey: idempotencyKey || undefined, requestHash,
+          ...fields,
+          createdById: req.user!.id,
+          createdByUsername: req.user!.username,
           cakes: cakes.length > 0
             ? {
                 create: cakes.map((c, idx) => ({
@@ -236,18 +76,17 @@ export const createOrder = async (req: Request, res: Response) => {
         select: { id: true },
       })
 
-      for (const sessionId of photoSessions) await linkSessionToOrder(tx, sessionId, createdOrder.id)
-      return tx.order.findUniqueOrThrow({ where: { id: createdOrder.id }, include: withPhotos })
+      for (const sessionId of photoSessions) await linkSessionToOrder(tx, sessionId, createdOrder.id, req.user!.id)
+      const saved = await tx.order.findUniqueOrThrow({ where: { id: createdOrder.id }, include: withPhotos })
+      requireOrderContent(saved)
+      return saved
     }, { maxWait: 5000, timeout: 15000 })
 
     res.status(201).json(orderWithPhotos)
   } catch (error: any) {
     if (error instanceof InvalidCakeDetails) return res.status(400).json({ error: error.message })
     if (error instanceof PhotoSessionConflict) return res.status(409).json({ error: error.message })
-    console.error('Error creating order:', error)
-    console.error('Error stack:', error.stack)
-    console.error('Error code:', error.code)
-    console.error('Error meta:', error.meta)
+    console.error('Error creating order:', error.code ?? 'unknown')
     
     // Handle Prisma validation errors
     if (error.code === 'P2002') {
@@ -291,18 +130,7 @@ export const createOrder = async (req: Request, res: Response) => {
       })
     }
 
-    // Return more detailed error message
-    const errorMessage = error.message || 'Failed to create order'
-    console.error('Returning error response:', errorMessage)
-    res.status(500).json({
-      error: 'Comanda nu a putut fi salvată. Încearcă din nou.',
-      message: errorMessage,
-      code: error.code,
-      details: process.env.NODE_ENV === 'development' ? {
-        stack: error.stack,
-        meta: error.meta,
-      } : undefined,
-    })
+    res.status(500).json({ error: 'Comanda nu a putut fi salvată. Încearcă din nou.' })
   }
 }
 
@@ -329,13 +157,7 @@ export const listOrders = async (req: Request, res: Response) => {
   try {
     const { startDate, endDate, location } = req.query
 
-    const where: any = {}
-    if (startDate || endDate) {
-      where.pickupDate = {}
-      if (startDate) where.pickupDate.gte = new Date(startDate as string)
-      if (endDate) where.pickupDate.lte = new Date(endDate as string)
-    }
-    if (location) where.location = location
+    const where = deliveryWhere(startDate, endDate, location)
 
     const orders = await prisma.order.findMany({
       where,
@@ -364,6 +186,7 @@ export const listOrders = async (req: Request, res: Response) => {
 
     res.json(orders)
   } catch (error) {
+    if (error instanceof CozonacInputError) return res.status(400).json({ error: error.message })
     console.error('Error listing orders:', error)
     res.status(500).json({ error: 'Failed to list orders' })
   }
@@ -385,34 +208,12 @@ export const getDeliveryLocations = async (_req: Request, res: Response) => {
 
 export const getNextOrderNumber = async (req: Request, res: Response) => {
   try {
-    // Get the singleton counter without incrementing; if missing, initialize using existing data
-    const [counter, orderMax, counterMax] = await Promise.all([
-      prisma.orderCounter.findUnique({ where: { id: 'global-counter' } }),
+    // The preview is read-only. createOrder reserves the number inside its transaction.
+    const [orders, counters] = await Promise.all([
       prisma.order.aggregate({ _max: { orderNumber: true } }),
       prisma.orderCounter.aggregate({ _max: { lastOrder: true } }),
     ])
-
-    const highestUsed = Math.max(
-      orderMax._max.orderNumber ?? 0,
-      counter?.lastOrder ?? 0,
-      counterMax._max.lastOrder ?? 0,
-    )
-
-    let ensuredCounter = counter
-    if (!ensuredCounter) {
-      ensuredCounter = await prisma.orderCounter.create({
-        data: { id: 'global-counter', lastOrder: highestUsed },
-      })
-    } else if (ensuredCounter.lastOrder < highestUsed) {
-      ensuredCounter = await prisma.orderCounter.update({
-        where: { id: 'global-counter' },
-        data: { lastOrder: highestUsed },
-      })
-    }
-
-    // Return next order number without incrementing
-    const nextOrderNumber = ensuredCounter.lastOrder + 1
-    res.json({ nextOrderNumber })
+    res.json({ nextOrderNumber: Math.max(orders._max.orderNumber ?? 0, counters._max.lastOrder ?? 0) + 1 })
   } catch (error) {
     console.error('Error getting next order number:', error)
     res.status(500).json({ error: 'Failed to get next order number' })
@@ -421,26 +222,13 @@ export const getNextOrderNumber = async (req: Request, res: Response) => {
 
 export const getUserOrders = async (req: Request, res: Response) => {
   try {
-    // Get username from auth token (stored in Authorization header)
-    const authHeader = req.headers.authorization
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Authentication required' })
-    }
-
-    const username = authHeader.substring(7).trim() // Remove 'Bearer ' prefix and trim whitespace
-    
-    console.log('[getUserOrders] Request from username:', username)
-    
-    const cutoffDate = new Date()
-    cutoffDate.setDate(cutoffDate.getDate() - 1)
-    cutoffDate.setHours(0, 0, 0, 0)
+    const cutoffDate = new Date(getBucharestTodayString())
+    cutoffDate.setUTCDate(cutoffDate.getUTCDate() - 1)
 
     const orders = await prisma.order.findMany({
       where: {
-        createdByUsername: username,
-        pickupDate: {
-          gte: cutoffDate,
-        },
+        createdById: req.user!.id,
+        ...deliveryWhere(cutoffDate.toISOString().slice(0, 10)),
       },
       include: { 
         photos: {
@@ -463,8 +251,6 @@ export const getUserOrders = async (req: Request, res: Response) => {
       orderBy: { createdAt: 'desc' },
     })
 
-    console.log(`[getUserOrders] Returning ${orders.length} orders after date filter (cutoff: ${cutoffDate.toISOString()})`)
-    
     res.json(orders)
   } catch (error) {
     console.error('Error fetching user orders:', error)

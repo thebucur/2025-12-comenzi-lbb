@@ -1,8 +1,11 @@
-import { useEffect, useState } from 'react'
+import { startEntry } from '../../services/session'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import axios from 'axios'
-import api, { orderEditAuthorization, storeOrderEditing } from '../../services/api'
-import { getTodayString } from '../../utils/date'
+import api, { orderEditAuthorization } from '../../services/api'
+import { getTodayString, formatBucharestDate } from '../../utils/date'
+import { groupDeliveries } from '../../utils/orderDeliveries'
+import { shiftDay } from '../cozonaci/schedule'
 import CozonacDashboard from '../cozonaci/CozonacDashboard'
 
 type Delivery = {
@@ -22,31 +25,76 @@ function UsualOrders() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const [today, setToday] = useState(getTodayString)
+  const [selectedStart, setSelectedStart] = useState<string | null>(null)
+  const from = selectedStart || today
+  const to = shiftDay(from, 6)
+  const groups = useMemo(() => groupDeliveries(orders), [orders])
+
   useEffect(() => {
-    let active = true
-    let refreshing = false
+    let request: AbortController | null = null
+    let version: string | undefined
+    setLoading(true)
+    setOrders([])
+    setError('')
+
     const refresh = async () => {
-      if (refreshing) return
-      refreshing = true
+      if (request || document.visibilityState !== 'visible') return
+      setToday(getTodayString())
+      const current = new AbortController()
+      request = current
       try {
-        const { data } = await api.get<Delivery[]>('/cozonaci/ordinary', orderEditAuthorization(true))
-        if (active) { setOrders(data); setError('') }
+        const response = await api.get<Delivery[]>('/cozonaci/ordinary', {
+          ...orderEditAuthorization(true), params: { from, to, version }, signal: current.signal,
+        })
+        if (current.signal.aborted) return
+        if (response.status !== 204) {
+          version = response.headers['x-delivery-version']
+          setOrders(response.data)
+        }
+        setError('')
       } catch (failure) {
-        if (active) setError(axios.isAxiosError(failure) ? failure.response?.data?.error ?? 'Lista nu s-a putut actualiza.' : 'Lista nu s-a putut actualiza.')
-      } finally { if (active) setLoading(false); refreshing = false }
+        if (!current.signal.aborted) setError(axios.isAxiosError(failure) ? failure.response?.data?.error ?? 'Lista nu s-a putut actualiza.' : 'Lista nu s-a putut actualiza.')
+      } finally {
+        if (request === current) {
+          setLoading(false)
+          request = null
+        }
+      }
+    }
+    const visibilityChanged = () => {
+      if (document.visibilityState === 'visible') void refresh()
+      else {
+        request?.abort()
+        request = null
+      }
     }
     void refresh()
-    const timer = window.setInterval(refresh, 5000)
-    return () => { active = false; window.clearInterval(timer) }
-  }, [])
+    // The archive is loaded on demand, while only the active schedule is polled.
+    const timer = to < today ? undefined : window.setInterval(refresh, 15000)
+    document.addEventListener('visibilitychange', visibilityChanged)
+    return () => {
+      document.removeEventListener('visibilitychange', visibilityChanged)
+      window.clearInterval(timer)
+      request?.abort()
+      request = null
+    }
+  }, [from, to, today])
 
-  const today = getTodayString()
-  const groups = new Map<string, Delivery[]>()
-  for (const order of orders) groups.set(order.day, [...(groups.get(order.day) ?? []), order])
-  const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString('ro-RO', { day: 'numeric', month: 'long', year: 'numeric' })
-
+  const dayLabel = (day: string) => formatBucharestDate(day, { day: 'numeric', month: 'long', year: 'numeric' })
+  const navigateWeek = 'btn-neumorphic rounded-xl px-3 py-2 text-sm font-bold text-secondary'
   return <section aria-labelledby="usual-heading" className="space-y-4">
     <h2 id="usual-heading" className="text-xl font-bold text-secondary">Comenzi de trimis</h2>
+    <div className="flex flex-wrap items-end gap-3">
+      <label className="min-w-0 text-sm font-semibold text-secondary">De la
+        <input type="date" className="input-neumorphic mt-1 block max-w-full" value={from}
+          onChange={event => setSelectedStart(event.target.value || null)} />
+      </label>
+      <button type="button" className={navigateWeek} onClick={() => setSelectedStart(shiftDay(from, -7))}>← 7 zile</button>
+      <button type="button" className={navigateWeek} onClick={() => setSelectedStart(null)}>Astăzi</button>
+      <button type="button" className={navigateWeek} onClick={() => setSelectedStart(shiftDay(from, 7))}>7 zile →</button>
+    </div>
+    <p className="text-sm text-secondary">{to < today && 'Istoric · '}{dayLabel(from)} – {dayLabel(to)}</p>
     {loading && <p role="status">Se încarcă comenzile…</p>}
     {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-red-900">{error}</p>}
     {!loading && !error && !orders.length && <p>Nu sunt comenzi.</p>}
@@ -72,9 +120,7 @@ export default function OperationsDashboard() {
     setOpeningEntry(true)
     try {
       const { data } = await api.post<{ userId: string; username: string; orderEditToken: string }>('/auth/order-entry', {}, orderEditAuthorization(true))
-      localStorage.setItem('authToken', data.username)
-      localStorage.setItem('userId', data.userId)
-      storeOrderEditing(false, data.orderEditToken)
+      startEntry(data)
       window.location.assign('/')
     } catch (error) {
       setEntryError(axios.isAxiosError(error) ? error.response?.data?.error ?? 'Preluarea comenzilor nu s-a putut deschide.' : 'Preluarea comenzilor nu s-a putut deschide.')

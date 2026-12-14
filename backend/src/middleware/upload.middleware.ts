@@ -18,6 +18,8 @@ const upload = multer({
   limits: {
     fileSize: 5 * 1024 * 1024, // Reduced to 5MB per file to prevent memory issues
     files: 3, // Limit to 3 files per request to prevent memory overload
+    fields: 1,
+    fieldSize: 1024,
   },
 })
 
@@ -29,26 +31,28 @@ export const uploadPhotos = upload.fields([
   { name: 'file', maxCount: 3 },
 ])
 
-// Fallback to accept anything (kept for compatibility)
-export const uploadAny = upload.any()
-
 const orderPhotoUpload = multer({
   storage,
   fileFilter,
   limits: { fileSize: 5 * 1024 * 1024, files: 12, fields: 1, fieldSize: 1024 * 1024 },
 }).any()
 
-export const uploadOrderPhotos: RequestHandler = (req, res, next) => {
-  orderPhotoUpload(req, res, (error?: unknown) => {
-    if (!error) return next()
-    const isFileSize = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE'
-    const isFileCount = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_COUNT'
-    return res.status(isFileSize ? 413 : 400).json({
-      error: isFileSize ? 'Fiecare imagine poate avea maximum 5 MB.' : isFileCount
-        ? 'Poți adăuga cel mult 12 imagini la o salvare.' : 'Încarcă doar fișiere imagine valide.',
+function validatePhotos(parse: RequestHandler, limit: number): RequestHandler {
+  return (req, res, next) => {
+    parse(req, res, (error?: unknown) => {
+      if (!error) return next()
+      const isFileSize = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE'
+      const isFileCount = error instanceof multer.MulterError && error.code === 'LIMIT_FILE_COUNT'
+      return res.status(isFileSize ? 413 : 400).json({
+        error: isFileSize ? 'Fiecare imagine poate avea maximum 5 MB.' : isFileCount
+          ? `Poți adăuga cel mult ${limit} imagini la o salvare.` : 'Încarcă doar fișiere imagine valide.',
+      })
     })
-  })
+  }
 }
+
+export const uploadAny = validatePhotos(upload.any(), 3)
+export const uploadOrderPhotos = validatePhotos(orderPhotoUpload, 12)
 
 const audioFilter = (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   if (file.mimetype.startsWith('audio/') || file.mimetype === 'application/ogg') {

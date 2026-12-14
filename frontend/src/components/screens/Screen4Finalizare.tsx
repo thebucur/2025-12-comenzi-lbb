@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 import { makeEmptyCake, useOrder } from '../../context/OrderContext'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
+import { getAbsoluteImageUrl as getAbsoluteUrl } from '../../utils/imageUrl'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
 import { displayCakeType, emptyCakeDecoration, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
@@ -46,7 +47,7 @@ function Screen4Finalizare() {
     pickupTime: order.pickupTime || null,
   }
   const [nextOrderNumber, setNextOrderNumber] = useState<number | null>(null)
-  const [pdfSettings, setPdfSettings] = useState({ recipientEmail: '', sendEmail: true, downloadPdf: false })
+  const [pdfSettings, setPdfSettings] = useState({ sendEmail: true, downloadPdf: false })
   const [modal, setModal] = useState<ModalState>({ visible: false, type: 'success', title: '', messages: [] })
 
   const showModal = (type: ModalState['type'], title: string, messages: string[], onClose?: () => void) => {
@@ -77,7 +78,7 @@ function Screen4Finalizare() {
         const settings = response.data?.pdfSettings?.settings
         if (settings && typeof settings === 'object') {
           setPdfSettings({
-            recipientEmail: settings.recipientEmail || '',
+
             sendEmail: settings.sendEmail !== false,
             downloadPdf: settings.downloadPdf === true,
           })
@@ -91,18 +92,20 @@ function Screen4Finalizare() {
   }, [])
 
   useEffect(() => {
-    if (!cakeSessionIds || isSubmitting || order.orderNumber) return
+    if ((!cakeSessionIds && !order.uploadSessionId) || isSubmitting || order.orderNumber) return
 
-    const sessions = cakeSessionIds.split(',')
+    const sessions = cakeSessionIds ? cakeSessionIds.split(',') : []
+    if (order.uploadSessionId) sessions.push(order.uploadSessionId)
     let active = true
     let pending = false
     const refresh = async () => {
-      if (pending) return
+      if (pending || document.hidden) return
       pending = true
       try {
         const results = await Promise.allSettled(sessions.map(async id => {
           const { data } = await api.get<{
             photos: Array<{ url: string }>
+            otherProductPhotos: Array<{ url: string }>
             foaieDeZahar: { url: string } | null
           }>(`/upload/${id}/photos`)
           return [id, data] as const
@@ -120,6 +123,12 @@ function Screen4Finalizare() {
               && photos.every((url, index) => url === currentPhotos[index])) return cake
             return { ...cake, photos, foaieDeZaharPhoto: sugarPhoto }
           })
+          const other = current.uploadSessionId ? photosByCake.get(current.uploadSessionId) : undefined
+          const otherProductPhotos = other?.otherProductPhotos.map(photo => photo.url) ?? current.otherProductPhotos
+          if (otherProductPhotos.length !== current.otherProductPhotos.length ||
+              otherProductPhotos.some((url, i) => url !== current.otherProductPhotos[i])) {
+            return { cakes, otherProductPhotos }
+          }
           return cakes.some((cake, index) => cake !== current.cakes[index]) ? { cakes } : undefined
         })
       } finally {
@@ -129,7 +138,7 @@ function Screen4Finalizare() {
     void refresh()
     const timer = window.setInterval(refresh, 2000)
     return () => { active = false; window.clearInterval(timer) }
-  }, [cakeSessionIds, isSubmitting, order.orderNumber, updateOrder])
+  }, [cakeSessionIds, order.uploadSessionId, isSubmitting, order.orderNumber, updateOrder])
 
   const handleEdit = (step: number, tab?: 'tort' | 'alte-produse') => {
     const params: Record<string, string> = { step: step.toString(), edit: '1' }
@@ -151,34 +160,6 @@ function Screen4Finalizare() {
     setDeliveryCakeId(null)
   }
 
-  // Helper function to convert relative URL to absolute (same as PhotoUpload)
-  const getAbsoluteUrl = (relativeUrl: string): string => {
-    if (relativeUrl.startsWith('http://') || relativeUrl.startsWith('https://')) {
-      return relativeUrl
-    }
-    
-    let backendURL: string
-    if (import.meta.env.DEV) {
-      const currentHostname = window.location.hostname
-      if (currentHostname && currentHostname !== 'localhost' && currentHostname !== '127.0.0.1') {
-        backendURL = `http://${currentHostname}:5000`
-      } else {
-        const localIP = localStorage.getItem('localNetworkIP')
-        if (localIP) {
-          backendURL = `http://${localIP}:5000`
-        } else {
-          const envURL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-          backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-        }
-      }
-    } else {
-      const envURL = import.meta.env.VITE_API_URL || window.location.origin
-      backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-    }
-    
-    const url = relativeUrl.startsWith('/') ? relativeUrl : `/${relativeUrl}`
-    return `${backendURL}${url}`
-  }
 
   const handleSubmit = async () => {
     setIsSubmitting(true)
@@ -222,9 +203,6 @@ function Screen4Finalizare() {
         return
       }
 
-      // Get upload session ID if photos were uploaded
-      const uploadSessionId = localStorage.getItem('currentUploadSession')
-      
       // Ensure pickupDate is in ISO format
       let pickupDate = order.pickupDate
       if (pickupDate) {
@@ -235,9 +213,7 @@ function Screen4Finalizare() {
         }
       }
       
-      // Get username from localStorage (user who is logged in)
-      const createdByUsername = localStorage.getItem('authToken') || null
-      
+
       // Only send fully-valid cakes (started but invalid cakes are blocked by validation above)
       const validCakes = confirmedCakes.map((c, idx) => ({
         position: idx + 1,
@@ -271,8 +247,7 @@ function Screen4Finalizare() {
         decorDetails: validCakes.length > 0 ? order.decorDetails || null : null,
         observations: validCakes.length > 0 ? order.observations || null : null,
         hasPastry: Boolean(order.hasPastry),
-        uploadSessionId: uploadSessionId || null,
-        createdByUsername: createdByUsername,
+        uploadSessionId: order.uploadSessionId ?? null,
       }
       
       const response = await api.post('/orders', orderData)
@@ -285,7 +260,6 @@ function Screen4Finalizare() {
         `/orders/${response.data.id}/generate-pdf`,
         {
           sendEmail: pdfSettings.sendEmail,
-          recipientEmail: pdfSettings.recipientEmail || undefined,
         }
       )
       const pdfData = pdfRes.data as { emailSent?: boolean; emailError?: string }
@@ -305,11 +279,6 @@ function Screen4Finalizare() {
         } catch (dlErr) {
           console.error('Eroare la descărcarea PDF:', dlErr)
         }
-      }
-      
-      // Clear upload session
-      if (uploadSessionId) {
-        localStorage.removeItem('currentUploadSession')
       }
       
       const parts: string[] = [`Comanda #${orderNumber} a fost trimisă cu succes!`]
@@ -576,7 +545,6 @@ function Screen4Finalizare() {
                       alt={`Poza alte produse ${index + 1}`}
                       className="w-full h-24 object-cover"
                       onError={(e) => {
-                        console.error('Error loading image:', photo, 'Full URL:', getAbsoluteUrl(photo))
                         const target = e.target as HTMLImageElement
                         target.style.border = '2px solid red'
                         target.alt = `Eroare la încărcarea pozei ${index + 1}`

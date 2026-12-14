@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { isAxiosError } from 'axios'
+import { cozonacError } from './cozonacApi'
+import { requestId as createRequestId } from './schedule'
+import SavedOrderNotice, { conflictingOrder, type SavedOrder } from './SavedOrderNotice'
 import api, { orderEditAuthorization } from '../../services/api'
 import { getTodayString } from '../../utils/date'
 import { isValidPhoneDigits } from '../../utils/phone'
@@ -19,13 +21,6 @@ const fieldClass = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 max-w-full tex
 const secondaryButton = 'min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-secondary hover:bg-purple-100 disabled:opacity-50'
 const labLocationId = 'lab'
 
-export function cozonacError(error: unknown, fallback: string) {
-  if (isAxiosError(error) && typeof error.response?.data?.error === 'string') {
-    return error.response.data.error
-  }
-  return fallback
-}
-
 function cakeFields(cake: CozonacCake, data: CozonacBootstrap) {
   const matchedLocation = data.locations.find(location =>
     location.id === cake.location || location.name.localeCompare(cake.location?.trim() ?? '', 'ro', { sensitivity: 'base' }) === 0,
@@ -40,15 +35,6 @@ function cakeFields(cake: CozonacCake, data: CozonacBootstrap) {
     method,
     address: method === 'delivery' ? cake.address ?? '' : '',
   }
-}
-
-function createRequestId() {
-  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  const bytes = crypto.getRandomValues(new Uint8Array(16))
-  bytes[6] = (bytes[6] & 15) | 64
-  bytes[8] = (bytes[8] & 63) | 128
-  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved }: Props) {
@@ -66,6 +52,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
     ...(cake ? cakeFields(cake, data) : {}),
   }))
   const [requestId] = useState(createRequestId)
+  const [conflict, setConflict] = useState<SavedOrder>()
   const [protocol, setProtocol] = useState(false)
   const [manualStaff, setManualStaff] = useState(false)
   const isSameDay = draft.pickupDay === getTodayString()
@@ -165,7 +152,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (saving) return
+    if (saving || conflict) return
     setError('')
     const catalogItems = data.catalog.flatMap(({ key }) => {
       const quantity = Number(quantities[key] ?? 0)
@@ -211,6 +198,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
       }, orderEditAuthorization(admin))
       onSaved(order)
     } catch (reason) {
+      setConflict(conflictingOrder(reason))
       setError(cozonacError(reason, 'Nu am putut salva comanda. Încearcă din nou.'))
     } finally {
       setSaving(false)
@@ -225,7 +213,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
     <section className="mx-auto max-w-6xl">
       <h2 ref={title} tabIndex={-1} className="mb-8 text-center text-3xl font-bold text-gradient focus:outline-none sm:mb-12 sm:text-4xl">Comandă nouă de cozonaci</h2>
       <form className="space-y-6 sm:space-y-8" onSubmit={submit}>
-        <fieldset disabled={saving} className="min-w-0 space-y-6 sm:space-y-8">
+        <fieldset disabled={saving || !!conflict} className="min-w-0 space-y-6 sm:space-y-8">
           <OrderMethodCards value={draft.method} onChange={method => setField('method', method)} />
 
           {draft.method === 'pickup' ? (
@@ -382,9 +370,10 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
           </section>
         </fieldset>
         {error && <p className="text-sm font-semibold text-red-800" role="alert">{error}</p>}
+        {conflict && <SavedOrderNotice order={conflict.savedOrder} onKeep={() => onSaved(conflict.savedOrder)} />}
         <div className="flex flex-wrap justify-between gap-3">
           <button type="button" className="btn-neumorphic rounded-2xl px-6 py-3 font-bold text-secondary md:px-8 md:py-4 md:text-lg" disabled={saving} onClick={onCancel}>Anulează</button>
-          <button type="submit" className="btn-active rounded-2xl px-6 py-3 font-bold disabled:opacity-50 md:px-8 md:py-4 md:text-lg" disabled={saving}>{saving ? 'Se salvează…' : 'Salvează comanda'}</button>
+          <button type="submit" className="btn-active rounded-2xl px-6 py-3 font-bold disabled:opacity-50 md:px-8 md:py-4 md:text-lg" disabled={saving || !!conflict}>{saving ? 'Se salvează…' : 'Salvează comanda'}</button>
         </div>
       </form>
     </section>

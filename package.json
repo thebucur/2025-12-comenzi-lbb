@@ -5,7 +5,7 @@
   "scripts": {
     "install:backend": "cd backend && npm install",
     "build": "cd backend && npm install && npx prisma generate --schema=./prisma/schema.prisma && npx tsc",
-    "start": "cd backend && npx prisma db push && npm start"
+    "start": "cd backend && node scripts/deploy-db.js && npm start"
   }
 }
 

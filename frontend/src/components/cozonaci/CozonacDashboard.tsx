@@ -1,62 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
-import CozonacOrderForm, { cozonacError } from './CozonacOrderForm'
+import CozonacOrderForm from './CozonacOrderForm'
+import { cozonacError, useCozonacBootstrap, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
-import { groupCozonacSchedule, type CozonacScheduleHour } from './schedule'
+import { groupCozonacSchedule, shiftDay, type CozonacScheduleHour } from './schedule'
 import type { CozonacBootstrap, CozonacCake, CozonacOrder } from './types'
 
 const primaryButton = 'btn-active min-h-11 rounded-xl px-5 py-3 text-sm font-bold disabled:opacity-50'
 const secondaryButton = 'min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-secondary hover:bg-purple-100 disabled:opacity-50'
 const filterField = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 max-w-full text-base'
-
-function useCozonacBootstrap(admin: boolean, from: string, to: string) {
-  const [data, setData] = useState<CozonacBootstrap | null>(null)
-  const [error, setError] = useState('')
-  const controller = useRef<AbortController | null>(null)
-  const activeRange = useRef<{ admin: boolean; from: string; to: string } | null>(null)
-
-  const refresh = useCallback(async () => {
-    if (!activeRange.current) return
-    const { admin, from, to } = activeRange.current
-    if (!from || (to && from > to)) return
-    controller.current?.abort()
-    const request = new AbortController()
-    controller.current = request
-    try {
-      const { data: result } = await api.get<CozonacBootstrap>('/cozonaci/bootstrap', {
-        ...orderEditAuthorization(admin),
-        params: { from, to: to || undefined },
-        signal: request.signal,
-      })
-      if (!request.signal.aborted) {
-        setData(result)
-        setError('')
-      }
-    } catch (reason) {
-      if (!request.signal.aborted) setError(cozonacError(reason, 'Nu am putut actualiza datele despre cozonaci.'))
-    } finally {
-      if (controller.current === request) controller.current = null
-    }
-  }, [])
-
-  useEffect(() => {
-    activeRange.current = { admin, from, to }
-    void refresh()
-    const timer = window.setInterval(() => {
-      if (!controller.current && document.visibilityState === 'visible') void refresh()
-    }, 4500)
-    return () => {
-      window.clearInterval(timer)
-      controller.current?.abort()
-      activeRange.current = null
-    }
-  }, [admin, from, to, refresh])
-
-  return { data, error, refresh }
-}
 
 function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => Promise<void> }) {
   const [productKey, setProductKey] = useState('')
@@ -73,19 +28,20 @@ function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => 
   const amount = Number(quantity)
   const selectedBalance = selectedProduct && balanceByProduct.get(selectedProduct.key)
   const canUndo = selectedBalance ? selectedBalance.soldSinceSet !== 0 : false
-  const disabled = working || !selectedProduct
+  const { save, pending } = useStockRequest()
+  const disabled = working || !selectedProduct || !!pending
 
   async function changeStock(kind: 'sell' | 'undo', units: number) {
-    if (!selectedProduct || disabled || !Number.isSafeInteger(units) || units < 1) return
+    if (!ownLocationId || !selectedProduct || working || !Number.isSafeInteger(units) || units < 1) return
     setError('')
     setStatus('')
     setWorking(true)
     try {
-      await api.post('/cozonaci/stock', {
+      await save({
         locationId: ownLocationId,
         kind,
         items: [{ key: selectedProduct.key, name: selectedProduct.name, size: selectedProduct.size, quantity: units }],
-      }, orderEditAuthorization())
+      })
       setStatus(kind === 'sell' ? 'Vânzarea a fost înregistrată.' : 'Vânzarea a fost anulată.')
     } catch (reason) {
       setError(cozonacError(reason, 'Nu am putut înregistra modificarea stocului. Încearcă din nou.'))
@@ -118,7 +74,7 @@ function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => 
               const selected = product.key === selectedProduct?.key
               return (
                 <button
-                  type="button" key={product.key} aria-pressed={selected} disabled={working}
+                  type="button" key={product.key} aria-pressed={selected} disabled={disabled}
                   className={`inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border px-3 py-1.5 text-left text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700 disabled:opacity-70 ${selected ? 'border-purple-700 bg-purple-100 text-purple-950' : 'border-transparent bg-primary text-secondary hover:bg-purple-50'}`}
                   onClick={() => {
                     setProductKey(product.key)
@@ -153,6 +109,13 @@ function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => 
         </form>
       </div>
       {error && <p className="text-sm font-semibold text-red-800" role="alert">{error}</p>}
+      {pending && <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
+        <p>Nu am primit confirmarea pentru {pending.kind === 'undo' ? 'anularea vânzării' : 'vânzare'} · {pending.items[0].quantity} × {pending.items[0].name}.</p>
+        <button type="button" className={secondaryButton} disabled={working}
+          onClick={() => void changeStock(pending.kind === 'undo' ? 'undo' : 'sell', pending.items[0].quantity)}>
+          Reîncearcă aceeași operație
+        </button>
+      </div>}
       {status && <p className="text-sm font-semibold text-green-800" role="status">{status}</p>}
     </section>
   )
@@ -404,7 +367,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const newOrder = params.get('new') === '1' || !!cakeId
   const quickProtocol = admin && params.get('protocol') === '1' && !newOrder
   const [from, setFrom] = useState(getTodayString)
-  const [to, setTo] = useState('')
+  const [to, setTo] = useState(() => shiftDay(from, 6))
   const [staffView, setStaffView] = useState<'orders' | 'stock'>('orders')
   const [showFilters, setShowFilters] = useState(false)
   const [showAdminOrderDetails, setShowAdminOrderDetails] = useState(false)
@@ -441,9 +404,9 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
 
   const today = getTodayString()
   const days = useMemo(() => {
-    if (!from || (to && from > to)) return []
+    if (!from || !to || from > to) return []
     const visibleOrders = data?.orders.filter(order =>
-      order.pickupDay >= from && (!to || order.pickupDay <= to) && (!locationId || order.locationId === locationId),
+      order.pickupDay >= from && order.pickupDay <= to && (!locationId || order.locationId === locationId),
     ) ?? []
     return groupCozonacSchedule(visibleOrders, admin ? null : data?.ownLocationId ?? undefined, today)
   }, [admin, data, from, to, locationId, today])
@@ -460,9 +423,9 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   function saved(order: CozonacOrder) {
     setStatus(`Comanda #${order.number}C a fost salvată.`)
     if (!admin) setStaffView('orders')
-    if (order.pickupDay < from || (to && order.pickupDay > to)) {
+    if (!from || !to || order.pickupDay < from || order.pickupDay > to) {
       setFrom(order.pickupDay)
-      if (to) setTo(order.pickupDay)
+      setTo(shiftDay(order.pickupDay, 6))
     } else {
       void refresh()
     }
@@ -471,7 +434,12 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   }
 
   const linked = cakeResult?.id === cakeId ? cakeResult : undefined
-  const invalidRange = !from || (!!to && from > to)
+  const invalidRange = !from || !to || from > to
+  function showWeek(start: string) {
+    setFrom(start)
+    setTo(shiftDay(start, 6))
+  }
+  const shortDay = (day: string) => formatBucharestDate(day, { day: 'numeric', month: 'short', year: 'numeric' })
   const canShowTotals = admin || !!data?.ownLocationId
   const remaining = days.reduce((sum, day) => sum + day.remaining, 0)
   const Surface = admin ? 'section' : 'main'
@@ -560,15 +528,23 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
                   onClick={() => setShowFilters(value => !value)}>Filtre</button>
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Perioada comenzilor">
+              {!invalidRange && <strong className="mr-2">{shortDay(from)} – {shortDay(to)}</strong>}
+              <button type="button" className={secondaryButton} disabled={invalidRange}
+                onClick={() => showWeek(shiftDay(from, -7))}>← 7 zile</button>
+              <button type="button" className={secondaryButton} onClick={() => showWeek(today)}>De azi</button>
+              <button type="button" className={secondaryButton} disabled={invalidRange}
+                onClick={() => showWeek(shiftDay(to, 1))}>Următoarele 7 zile →</button>
+            </div>
             <div id="cozonac-schedule-filters" hidden={!showFilters}>
               <div className={`grid gap-3 ${admin ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                 <label className="min-w-0 text-sm font-semibold">De la
                   <input type="date" className={filterField} value={from} onChange={event => {
                     setFrom(event.target.value)
-                    if (to && event.target.value > to) setTo(event.target.value)
+                    if (event.target.value && (!to || event.target.value > to)) setTo(shiftDay(event.target.value, 6))
                   }} />
                 </label>
-                <label className="min-w-0 text-sm font-semibold">Până la (opțional)
+                <label className="min-w-0 text-sm font-semibold">Până la
                   <input type="date" min={from} className={filterField} value={to} onChange={event => setTo(event.target.value)} />
                 </label>
                 {admin && (

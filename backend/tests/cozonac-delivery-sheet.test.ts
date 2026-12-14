@@ -11,7 +11,7 @@ const pickup = { number: 1, method: 'pickup', pickupDay: '2026-12-24', pickupTim
 test('delivery sheets can repeat selected orders while explicit free stock is included once', { timeout: 5000 }, async t => {
   type Order = typeof pickup & { id: string; replenishesFreeStock?: boolean; dispatchId?: string }
   type Snapshot = { type: string; orders: Order[]; freeItems: ReturnType<typeof item>[]; freeShipmentIds?: string[] }
-  type Dispatch = { id: string; locationId: string; locationName: string; requestId: string; createdById: string; createdAt: Date; snapshot: Snapshot }
+  type Dispatch = { id: string; locationId: string; locationName: string; requestId: string; createdById: string; createdAt: Date; snapshot: Snapshot; freeSheetId?: string }
   const rows = new Map<string, Dispatch>()
   const seed = (id: string, orders: Order[], freeItems: ReturnType<typeof item>[], locationId = 'shop') => {
     rows.set(id, { id, locationId, locationName: 'CARAIMAN', requestId: id, createdById: 'admin', createdAt: at,
@@ -28,8 +28,14 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   const cozonacDispatch = {
     findUnique: async ({ where }: { where: { id?: string; requestId?: string } }) =>
       where.id ? rows.get(where.id) : [...rows.values()].find(row => row.requestId === where.requestId),
-    findMany: async ({ where }: { where: { locationId: string; OR?: { snapshot: { equals: string } }[] } }) =>
-      [...rows.values()].filter(row => row.locationId === where.locationId && (!where.OR || where.OR.some(part => part.snapshot.equals === row.snapshot.type))),
+    findMany: async ({ where }: { where: { locationId: string; id?: { in: string[] }; freeSheetId?: null } }) =>
+      [...rows.values()].filter(row => row.locationId === where.locationId && (!where.id || where.id.in.includes(row.id))
+        && (where.freeSheetId !== null || (!row.freeSheetId && row.snapshot.type === 'shipment' && row.snapshot.freeItems.length))),
+    updateMany: async ({ where, data }: { where: { id: { in: string[] } }; data: { freeSheetId: string } }) => {
+      const lots = [...rows.values()].filter(row => where.id.in.includes(row.id) && !row.freeSheetId)
+      for (const lot of lots) lot.freeSheetId = data.freeSheetId
+      return { count: lots.length }
+    },
     create: async ({ data }: { data: Omit<Dispatch, 'id'> }) => {
       const report = { ...data, id: `sheet-${rows.size}` }
       rows.set(report.id, report)
@@ -77,21 +83,27 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
     app(req, res)
   })
 
-  const selection = { locationId: 'shop', ids: ['two', 'one'], requestId: 'prepare-1' }
+  const selection = { locationId: 'shop', ids: ['two', 'one'], requestId: 'prepare-1', freeShipmentIds: ['free-lot', 'first-lot'] }
   assert.equal((await request('', selection, 'staff')).status, 403)
+  assert.equal((await request('', { ...selection, freeShipmentIds: ['free-lot'] })).status, 409)
   const created = await request('', selection)
   assert.equal(created.status, 201, created.output)
   const { id } = JSON.parse(created.output)
   const snapshot = rows.get(id)!.snapshot
   assert.equal(snapshot.type, 'delivery-sheet')
   assert.deepEqual(snapshot.freeShipmentIds, ['first-lot', 'free-lot'])
+  assert.equal(rows.get('first-lot')?.freeSheetId, id)
+  assert.equal(rows.get('free-lot')?.freeSheetId, id)
+  assert.equal(rows.get('other-site')?.freeSheetId, undefined)
   assert.deepEqual(snapshot.freeItems, [item(8)])
   assert.deepEqual(snapshot.orders.map(order => [order.id, order.dispatchId, Boolean(order.replenishesFreeStock)]),
     [['one', 'first-lot', true], ['two', 'second-lot', false]])
   assert.equal(orders[0].printedAt, at)
   assert.ok(orders[1].printedAt)
   assert.deepEqual(await request('', { ...selection, ids: ['one', 'two'] }), { status: 200, output: created.output })
+  assert.equal((await request('', { ...selection, freeShipmentIds: [] })).status, 409)
   assert.equal((await request('', { ...selection, locationId: 'elsewhere' })).status, 409)
+  selection.freeShipmentIds = []
   const firstPrintedTime = orders[1].printedAt
   const repeated = await request('', { ...selection, requestId: 'repeat-selection' })
   assert.equal(repeated.status, 201)
@@ -107,7 +119,7 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   orders[0].printedAt = null
   assert.equal((await request('', { ...selection, ids: ['one'], requestId: 'reship' })).status, 201)
   seed('later-free-lot', [], [item(4)])
-  assert.equal((await request('', { ...selection, ids: [], requestId: 'free-only' })).status, 201)
+  assert.equal((await request('', { ...selection, ids: [], requestId: 'free-only', freeShipmentIds: ['later-free-lot'] })).status, 201)
   assert.deepEqual(rows.get(id)!.snapshot, snapshot)
   assert.equal((await request(`/${id}`, undefined, 'staff')).status, 403)
   assert.equal((await request('/first-lot')).status, 404)

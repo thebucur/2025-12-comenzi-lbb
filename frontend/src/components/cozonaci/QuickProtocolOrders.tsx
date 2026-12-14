@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react'
 import api, { orderEditAuthorization } from '../../services/api'
 import { getTodayString } from '../../utils/date'
-import { cozonacError } from './CozonacOrderForm'
+import { cozonacError } from './cozonacApi'
+import { requestId } from './schedule'
+import SavedOrderNotice, { conflictingOrder, type SavedOrder } from './SavedOrderNotice'
 import OrderTimeFields, { halfHourMinutes } from '../OrderTimeFields'
 import type { CozonacBootstrap, CozonacMethod, CozonacOrder, CozonacProduct } from './types'
 
@@ -22,7 +24,6 @@ const field = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 rounded-xl px-3 py-
 const secondary = 'btn-neumorphic min-h-11 rounded-xl px-4 py-2 text-sm font-bold text-secondary disabled:opacity-50'
 const primary = 'btn-active min-h-11 rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-50'
 const pill = 'min-h-11 rounded-full border px-3 py-1.5 text-sm font-extrabold focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700'
-const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 
 function emptyDraft(previous?: Draft): Draft {
   return {
@@ -40,6 +41,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
   const [day, setDay] = useState(initialDay || getTodayString)
   const [time, setTime] = useState('')
   const [drafts, setDrafts] = useState<Draft[]>(() => [emptyDraft()])
+  const [conflict, setConflict] = useState<SavedOrder>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState<CozonacOrder[]>([])
@@ -61,7 +63,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (saving) return
+    if (saving || conflict) return
     setError('')
     setSaved([])
     const orders = drafts.map(draft => ({
@@ -88,6 +90,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
       setDrafts([emptyDraft(drafts.at(-1))])
       await refresh()
     } catch (reason) {
+      setConflict(conflictingOrder(reason))
       setError(cozonacError(reason, 'Comenzile nu s-au putut salva. Poți încerca din nou.'))
     } finally { setSaving(false) }
   }
@@ -102,7 +105,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
         Comenzi salvate: {saved.map(order => '#' + order.number + 'C').join(', ')}
       </p>}
       <form className="space-y-4" onSubmit={submit}>
-        <fieldset disabled={saving} className="space-y-3">
+        <fieldset disabled={saving || !!conflict} className="space-y-3">
           <div className="grid gap-3 rounded-xl bg-primary/60 p-3 sm:grid-cols-2">
             <label className="text-sm font-bold">Data comună<input className={field} type="date" value={day} onChange={event => setDay(event.target.value)} /></label>
             <OrderTimeFields label="Ora comună" minutes={halfHourMinutes} className={field} value={time} onChange={setTime} />
@@ -150,7 +153,15 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
           }}>Adaugă încă o comandă</button>
         </fieldset>
         {error && <p role="alert" className="rounded-xl bg-red-50 p-3 font-semibold text-red-900">{error}</p>}
-        <button type="submit" className={primary} disabled={saving}>{saving ? 'Se salvează…' : drafts.length === 1 ? 'Salvează comanda protocol' : 'Salvează cele ' + drafts.length + ' comenzi protocol'}</button>
+        {conflict && <SavedOrderNotice order={conflict.savedOrder} onKeep={() => {
+          const remaining = drafts.filter((_, index) => index + 1 !== conflict.row)
+          setDrafts(remaining.length ? remaining : [emptyDraft(drafts.at(-1))])
+          setSaved([conflict.savedOrder])
+          setConflict(undefined)
+          setError('')
+          void refresh()
+        }} />}
+        <button type="submit" className={primary} disabled={saving || !!conflict}>{saving ? 'Se salvează…' : drafts.length === 1 ? 'Salvează comanda protocol' : 'Salvează cele ' + drafts.length + ' comenzi protocol'}</button>
       </form>
     </section>
   )

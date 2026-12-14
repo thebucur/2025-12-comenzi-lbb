@@ -4,7 +4,9 @@ import PhotoPasteTarget from '../PhotoPasteTarget'
 import { Coating, Order, OrderCake } from '../../types/order.types'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { ColorOption, normalizeColorOptions, resolveColorValue } from '../../constants/colors'
-import { getLocalNetworkUrl, getLocalNetworkIP } from '../../utils/network'
+import { getLocalNetworkIP } from '../../utils/network'
+import { createPhotoQr } from '../../services/photoUpload'
+import { photoPath } from '../../utils/photoUpload'
 import api from '../../services/api'
 import axios from 'axios'
 import { displayCakeType, emptyCakeDecoration } from '../../utils/cakeOrder'
@@ -32,6 +34,7 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
   }
   const config = useInstallationConfig()
   const [showQRCode, setShowQRCode] = useState(false)
+  const [qrType, setQrType] = useState<'photos' | 'foaieDeZahar'>('photos')
   const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string>('')
   const [isRecording, setIsRecording] = useState<string | null>(null)
   const [localIP, setLocalIP] = useState<string>(getLocalNetworkIP() || '')
@@ -59,16 +62,16 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
     let stopped = false
     let pending = false
     async function sync() {
-      if (pending) return
+      if (pending || document.hidden) return
       pending = true
       try {
         const { data } = await api.get<{ photos: Array<{ url: string }>; foaieDeZahar: { url: string } | null }>(`/upload/${sessionId}/photos`)
         if (stopped) return
         updateOrder(current => ({ cakes: current.cakes.map(item => {
           if (item.id !== sessionId) return item
-          const photos = data.photos.map(photo => photo.url).filter(url => !removed.current.has(url))
+          const photos = data.photos.map(photo => photo.url).filter(url => !removed.current.has(photoPath(url)))
           const sugar = data.foaieDeZahar?.url ?? null
-          return { ...item, photos, foaieDeZaharPhoto: sugar && !removed.current.has(sugar) ? sugar : null }
+          return { ...item, photos, foaieDeZaharPhoto: sugar && !removed.current.has(photoPath(sugar)) ? sugar : null }
         }) }))
       } catch (error) {
         console.debug('Cake photos could not be refreshed:', error)
@@ -82,12 +85,13 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
   }, [sessionId, updateOrder])
 
   const removePhoto = async (url: string, isSugar = false) => {
-    removed.current.add(url)
+    const path = photoPath(url)
+    removed.current.add(path)
     try {
-      await api.delete(`/upload/${sessionId}/photo`, { data: { url } })
-      patchCakePhotos(current => isSugar ? { foaieDeZaharPhoto: null } : { photos: current.photos?.filter(photo => photo !== url) })
+      await api.delete(`/upload/${sessionId}/photo`, { data: { url: path } })
+      patchCakePhotos(current => isSugar ? { foaieDeZaharPhoto: null } : { photos: current.photos?.filter(photo => photoPath(photo) !== path) })
     } catch (error) {
-      removed.current.delete(url)
+      removed.current.delete(path)
       console.error('Error removing cake photo:', error)
       alert('Poza nu a putut fi eliminată. Încearcă din nou.')
     }
@@ -124,66 +128,11 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
   const generateQRCode = async (type: 'photos' | 'foaieDeZahar' = 'photos') => {
     setIsGeneratingQR(true)
     try {
-      // Use local network URL instead of localhost for mobile access
-      let baseUrl = getLocalNetworkUrl();
-      
-      // Ensure baseUrl is a complete, valid URL
-      if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-        // If baseUrl doesn't start with http/https, use window.location.origin
-        baseUrl = window.location.origin
-      }
-      
-      // Remove trailing slash if present
-      baseUrl = baseUrl.replace(/\/$/, '')
-      
-      // Use query parameter to indicate upload type (frontend route is /upload/:sessionId)
-      const uploadUrl = `${baseUrl}/upload/${sessionId}?cake=${photoNumber}${type === 'foaieDeZahar' ? '&type=foaie-de-zahar' : ''}`
-      
-      console.log(`Generating QR code for ${type}:`, {
-        sessionId,
-        uploadUrl,
-        baseUrl,
-        isValidUrl: uploadUrl.startsWith('http://') || uploadUrl.startsWith('https://'),
-      })
-      
-      // Validate URL before generating QR code
-      try {
-        new URL(uploadUrl) // This will throw if URL is invalid
-      } catch (error) {
-        console.error('Invalid URL generated for QR code:', uploadUrl, error)
-        alert('Eroare: URL invalid pentru QR code. Verifică configurația.')
-        setIsGeneratingQR(false)
-        return
-      }
-      
-      // Check if we need to warn about localhost
-      const localIP = getLocalNetworkIP();
-      if (!localIP && import.meta.env.DEV) {
-        console.warn('⚠️ Mobile QR scanning may not work!');
-        console.warn('To enable mobile access, set your local IP address:');
-        console.warn('In browser console, run: localStorage.setItem("localNetworkIP", "YOUR_IP_HERE")');
-        console.warn('Example: localStorage.setItem("localNetworkIP", "192.168.1.100")');
-        console.warn('Find your IP: Windows: ipconfig | findstr IPv4');
-      }
-      
-      // Generate QR code with error correction level for better scanning (dynamic import avoids CJS/ESM issues)
-      const { toDataURL } = await import('qrcode')
-      const dataUrl = await toDataURL(uploadUrl, {
-        errorCorrectionLevel: 'M',
-        margin: 1,
-        width: 300,
-        color: {
-          dark: '#000000',
-          light: '#FFFFFF',
-        },
-      });
-      
-      console.log(`QR code generated successfully for URL: ${uploadUrl}`)
-      console.log(`QR code data URL length: ${dataUrl.length} characters`)
-      
-      setQrCodeDataUrl(dataUrl);
+      const url = await createPhotoQr(sessionId, type === 'foaieDeZahar' ? 'sugar' : 'model', photoNumber)
+      setQrType(type)
+      setQrCodeDataUrl(url)
       setShowQRCode(true)
-      setUploadModalType(null) // Close the upload type modal
+      setUploadModalType(null)
       
     } catch (error) {
       console.error('Error generating QR code:', error)
@@ -602,7 +551,7 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
             <div className="glass-card max-w-lg w-full p-8 animate-float">
               <h3 className="text-2xl font-bold text-gradient mb-6 text-center">📱 Scanați codul QR</h3>
               <p className="text-center text-secondary/70 mb-6">
-                Folosiți camera telefonului pentru a scana codul și a încărca imaginea
+                Scanați cu telefonul. Codul este valabil 15 minute, până la salvarea sau anularea comenzii.
               </p>
               
               {!getLocalNetworkIP() && import.meta.env.DEV && (
@@ -625,7 +574,7 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
                             localStorage.setItem('localNetworkIP', localIP)
                             setShowIPInput(false)
                             // Regenerate QR code with new IP
-                            generateQRCode('photos')
+                            generateQRCode(qrType)
                           }
                         }}
                         className="px-4 py-2 bg-neon-pink rounded-lg font-semibold hover:bg-neon-pink/90"
@@ -650,6 +599,8 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
               <div className="flex justify-center mb-6 bg-white p-6 rounded-3xl shadow-neumorphic">
                 <img src={qrCodeDataUrl} alt="QR Code" className="w-72 h-72" />
               </div>
+              <button type="button" className="w-full mb-4 text-secondary underline" disabled={isGeneratingQR}
+                onClick={() => void generateQRCode(qrType)}>Generează alt cod</button>
               <button
                 onClick={() => setShowQRCode(false)}
                 className="btn-neumorphic w-full py-4 rounded-2xl font-bold text-secondary hover:scale-102 transition-all"
@@ -672,7 +623,6 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
                       alt={`Poza ${index + 1}`}
                       className="w-full h-40 object-cover"
                       onError={(e) => {
-                        console.error('Error loading image:', photo, 'Full URL:', getAbsoluteUrl(photo))
                         const target = e.target as HTMLImageElement
                         target.style.border = '2px solid red'
                         target.alt = `Eroare la încărcarea pozei ${index + 1}`

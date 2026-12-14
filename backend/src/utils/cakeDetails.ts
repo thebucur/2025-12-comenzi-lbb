@@ -18,9 +18,13 @@ export type CakeDetails = { delivery?: CakeDelivery; decoration?: CakeDecoration
 
 export class InvalidCakeDetails extends Error {}
 
-const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+const text = (value: unknown) => {
+  if (value == null) return ''
+  if (typeof value !== 'string' || value.includes('\0')) throw new InvalidCakeDetails('Text invalid în detaliile tortului.')
+  return value.trim()
+}
 
-export function normalizeCakeDetails(value: unknown, position: number, { requireCompleteDecoration = true } = {}): CakeDetails | undefined {
+export function normalizeCakeDetails(value: unknown, position: number): CakeDetails | undefined {
   if (value == null) return undefined
   if (typeof value !== 'object' || Array.isArray(value)) throw new InvalidCakeDetails(`Detalii invalide pentru tortul ${position}.`)
   const { delivery, decoration } = value as { delivery?: Record<string, unknown>; decoration?: Record<string, unknown> }
@@ -43,7 +47,8 @@ export function normalizeCakeDetails(value: unknown, position: number, { require
     if (typeof decoration !== 'object' || Array.isArray(decoration)) throw new InvalidCakeDetails(`Decor invalid pentru tortul ${position}.`)
     const coating = text(decoration.coating) || null
     const decorType = text(decoration.decorType) || null
-    if (requireCompleteDecoration && (!coating || !decorType)) throw new InvalidCakeDetails(`Completează îmbrăcămintea și tipul de decor pentru tortul ${position}.`)
+    if (!coating || !decorType) throw new InvalidCakeDetails(`Completează îmbrăcămintea și tipul de decor pentru tortul ${position}.`)
+    if (decoration.colors != null && !Array.isArray(decoration.colors)) throw new InvalidCakeDetails(`Culori invalide pentru tortul ${position}.`)
     details.decoration = {
       coating,
       decorType,

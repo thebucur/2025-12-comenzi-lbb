@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import api, { storeOrderEditing } from '../services/api'
+import api, { storeSession } from '../services/api'
 
 type LoginProps = {
   onLoginSuccess?: () => void
@@ -28,12 +28,12 @@ function Login({ onLoginSuccess }: LoginProps) {
 
     try {
       const response = await api.post('/auth/login', { username, password })
-      const { user, orderEditToken, orderEditing } = response.data
+      const { user, orderEditToken } = response.data
 
       // Store authentication info
-      localStorage.setItem('authToken', user.username) // Simple token (username)
+      localStorage.setItem('authToken', user.username)
       localStorage.setItem('userId', user.id)
-      storeOrderEditing(false, orderEditToken, orderEditing)
+      storeSession(false, orderEditToken)
 
       // Fetch global configuration
       const configResponse = await api.get('/auth/config')

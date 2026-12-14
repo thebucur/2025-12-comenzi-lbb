@@ -1,16 +1,18 @@
 import axios from 'axios'
-import { useEffect, useState, useRef, useMemo, Fragment } from 'react'
+import { lazy, useEffect, useState, useRef, useMemo, Fragment } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import JSZip from 'jszip'
-import api, { orderEditingNotice } from '../../services/api'
+import api, { logout } from '../../services/api'
 import { getInventoriesByDate } from '../../services/inventory.api'
 import { getDateRecencyClass } from '../../utils/dateRecency'
 import { getTodayString, formatBucharestDate, formatBucharestDateTime, formatBucharestTime, toBucharestDateString } from '../../utils/date'
 import { formatPhoneDisplay } from '../../utils/phone'
 import { groupOrderPhotos } from '../../utils/cakeOrder'
+import type { CakeDetails } from '../../types/order.types'
+import { orderDeliveries } from '../../utils/orderDeliveries'
 import { defaultPickupLocations } from '../../hooks/usePickupLocations'
-import InventoryProductsManager from './InventoryProductsManager'
-import ReportsView from './ReportsView'
+
+const InventoryProductsManager = lazy(() => import('./InventoryProductsManager'))
+const ReportsView = lazy(() => import('./ReportsView'))
 
 // Helper component for date group checkbox with indeterminate state
 function DateGroupCheckbox({ 
@@ -59,6 +61,7 @@ interface Order {
   phoneNumber: string
   deliveryMethod: string
   location: string | null
+  address: string | null
   pickupDate: string
   pickupTime: string | null
   staffName: string
@@ -78,6 +81,7 @@ interface Order {
     shape: string | null
     floors: string | null
     photoKey?: string | null
+    details?: CakeDetails | null
   }>
   otherProducts?: string | null
   decorType?: string | null
@@ -540,7 +544,6 @@ function SortimentDecorManager({ category, configs, defaultItems, onRefresh }: S
 }
 
 function AdminDashboard() {
-  const editingNotice = orderEditingNotice(true)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const tabFromUrl = searchParams.get('tab') as 'orders' | 'users' | 'globalConfig' | 'inventory' | 'inventoryProducts' | 'reports' | null
@@ -598,12 +601,8 @@ function AdminDashboard() {
     return displayed === digits ? [digits] : [digits, displayed]
   }
 
-  const handleAdminLogout = () => {
-    localStorage.removeItem('adminAuthToken')
-    localStorage.removeItem('adminOrderEditToken')
-    localStorage.removeItem('adminOrderEditing')
-    window.dispatchEvent(new Event('adminAuthChange'))
-    navigate('/', { replace: true })
+  const handleAdminLogout = async () => {
+    if (await logout(true)) navigate('/', { replace: true })
   }
 
   // Update activeTab when URL parameter changes
@@ -656,7 +655,7 @@ function AdminDashboard() {
     if (filterDeliveryToday) {
       const todayStr = getTodayString()
       result = result.filter(
-        (order) => order.pickupDate && toBucharestDateString(order.pickupDate) === todayStr
+        order => orderDeliveries(order).some(delivery => delivery.pickupDate === todayStr)
       )
     }
 
@@ -1078,20 +1077,13 @@ function AdminDashboard() {
     setIsDownloading(true)
 
     try {
+      const { default: JSZip } = await import('jszip')
       const zip = new JSZip()
       const selectedOrderList = orders.filter((o) => selectedOrders.has(o.id))
 
       // Process each selected order
       for (const order of selectedOrderList) {
         try {
-          // First, try to generate PDF if it doesn't exist
-          try {
-            await api.post(`/orders/${order.id}/generate-pdf`)
-          } catch (error) {
-            // PDF might already exist, continue
-            console.log(`PDF generation for order ${order.orderNumber} skipped or already exists`)
-          }
-
           // Download the PDF
           const pdfResponse = await api.get(`/orders/${order.id}/pdf`, {
             responseType: 'blob',
@@ -1321,7 +1313,6 @@ function AdminDashboard() {
         {/* Orders Tab */}
         {activeTab === 'orders' && (
           <div className="space-y-6">
-            {editingNotice && <p role="status" className="rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
             {/* Download Button */}
             {orders.length > 0 && (
               <div className="card-neumorphic flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -1521,15 +1512,7 @@ function AdminDashboard() {
                             <td colSpan={1}></td>
                           </tr>
                           {dateOrders.map((order) => {
-                            const deliveryText = order.deliveryMethod === 'ridicare' 
-                              ? `Ridicare din ${order.location || 'N/A'}`
-                              : 'Livrare la adresa'
-                            
-                            const deliveryDate = order.pickupDate 
-                              ? formatBucharestDate(order.pickupDate) + (order.pickupTime ? ` ${order.pickupTime}` : '')
-                              : '-'
-                            const deliveryDateClass = getDateRecencyClass(order.pickupDate)
-                            
+                            const deliveries = orderDeliveries(order)
                             const createdDate = order.createdAt 
                               ? formatBucharestDate(order.createdAt) + ' ' + formatBucharestTime(order.createdAt)
                               : '-'
@@ -1547,15 +1530,20 @@ function AdminDashboard() {
                                 <td className="hidden md:table-cell px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs truncate max-w-[100px] sm:max-w-none">{order.clientName}</td>
                                 <td className="hidden md:table-cell px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs whitespace-nowrap">{formatPhoneDisplay(order.phoneNumber)}</td>
                                 <td className="hidden md:table-cell px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs">
-                                  <span className={`px-1.5 sm:px-2 py-0.5 rounded-full text-xs font-bold inline-block whitespace-nowrap ${
-                                    order.deliveryMethod === 'ridicare' 
-                                      ? 'bg-green-100 text-green-700' 
-                                      : 'bg-blue-100 text-blue-700'
-                                  }`}>
-                                    {deliveryText}
-                                  </span>
+                                  {deliveries.map((delivery, index) => <div key={index} className="py-0.5">
+                                    <span className={`px-1.5 sm:px-2 py-0.5 rounded-full text-xs font-bold inline-block whitespace-nowrap ${
+                                      delivery.deliveryMethod === 'ridicare' ? 'bg-green-100 text-green-700' : 'bg-blue-100 text-blue-700'
+                                    }`}>
+                                      {delivery.deliveryMethod === 'ridicare' ? `Ridicare din ${delivery.location || 'N/A'}` : 'Livrare la adresă'}
+                                    </span>
+                                  </div>)}
                                 </td>
-                                <td className={`px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs whitespace-nowrap ${deliveryDateClass}`}>{deliveryDate}</td>
+                                <td className="px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs whitespace-nowrap">
+                                  {deliveries.map((delivery, index) => <div key={index} className={`py-1 ${getDateRecencyClass(delivery.pickupDate)}`}>
+                                    {formatBucharestDate(delivery.pickupDate)} {delivery.pickupTime}
+                                    <span className="block md:hidden">{delivery.deliveryMethod === 'ridicare' ? delivery.location : 'Livrare la adresă'}</span>
+                                  </div>)}
+                                </td>
                                 <td className={`hidden md:table-cell px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs whitespace-nowrap ${createdDateClass}`}>{createdDate}</td>
                                 <td className="px-1 sm:px-2 py-1.5 sm:py-2 text-secondary text-xs truncate max-w-[120px] sm:max-w-none">{order.createdByUsername || '-'}</td>
                                 <td className="px-1 sm:px-2 py-1.5 sm:py-2">

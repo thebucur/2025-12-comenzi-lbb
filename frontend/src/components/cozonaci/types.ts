@@ -14,7 +14,6 @@ export type CozonacItem = CozonacProduct & { quantity: number }
 export type CozonacOrder = {
   id: string
   number: number
-  createdById: string
   locationId: string
   locationName: string
   method: CozonacMethod
@@ -36,7 +35,6 @@ export type CozonacOrder = {
   sentFrom: 'lab' | 'local' | null
   deliveredAt: string | null
   dispatchId: string | null
-  outsideOwnLocation?: boolean
 }
 
 export type CozonacBalance = CozonacItem & {
@@ -47,25 +45,11 @@ export type CozonacBalance = CozonacItem & {
 
 export type CozonacMovement = {
   id: string
-  locationId: string
   kind: string
-  actorId: string
-  items: CozonacItem[]
   createdAt: string
 }
 
-export type CozonacDispatch = {
-  id: string
-  locationId: string
-  locationName: string
-  snapshot: {
-    type: 'shipment' | 'local' | 'hour-report' | 'delivery-sheet'
-    orders: Array<Omit<CozonacOrder, 'createdById' | 'preparedAt' | 'sentAt' | 'printedAt' | 'sentFrom' | 'deliveredAt' | 'dispatchId'> & { dispatchId?: string | null }>
-    freeItems: CozonacItem[]
-    freeShipmentIds?: string[]
-  }
-  createdAt: string
-}
+export type FreeShipment = { id: string; locationId: string }
 
 export type CozonacBootstrap = {
   admin: boolean
@@ -75,8 +59,8 @@ export type CozonacBootstrap = {
   catalog: CozonacProduct[]
   orders: CozonacOrder[]
   balances: CozonacBalance[]
-  movements: CozonacMovement[]
-  dispatches: CozonacDispatch[]
+  version: string
+  freeShipments: FreeShipment[]
 }
 
 export type CozonacCake = {

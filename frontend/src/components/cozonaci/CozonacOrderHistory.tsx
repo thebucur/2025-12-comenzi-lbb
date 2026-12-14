@@ -3,7 +3,9 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import type { CozonacOrder } from './types'
 
-type History = { orders: CozonacOrder[]; next: number | null }
+type HistoryOrder = Pick<CozonacOrder, 'id' | 'number' | 'clientName' | 'pickupDay' | 'pickupTime' | 'method' |
+  'address' | 'locationName' | 'items' | 'cakeOrderNumber' | 'notes' | 'deliveredAt' | 'sentAt' | 'preparedAt'>
+type History = { orders: HistoryOrder[]; next: number | null }
 
 async function loadHistory(before?: number, signal?: AbortSignal) {
   const { data } = await api.get<History>('/cozonaci/my-orders', {
@@ -13,19 +15,23 @@ async function loadHistory(before?: number, signal?: AbortSignal) {
 }
 
 export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }) {
+  const [open, setOpen] = useState(!!expanded)
   const [history, setHistory] = useState<History>()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
+  useEffect(() => setOpen(!!expanded), [expanded])
   useEffect(() => {
+    if (!open || history) return
     const request = new AbortController()
+    setError('')
     void loadHistory(undefined, request.signal).then(result => {
       if (!request.signal.aborted) setHistory(result)
     }).catch(() => {
       if (!request.signal.aborted) setError('Istoricul comenzilor de cozonaci nu s-a putut încărca.')
     })
     return () => request.abort()
-  }, [])
+  }, [open, history])
 
   async function older() {
     if (!history?.next || busy) return
@@ -38,7 +44,10 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
     finally { setBusy(false) }
   }
 
-  return <details id="istoric-cozonaci" open={expanded} className="card-neumorphic mb-5 space-y-3 p-4 sm:p-6">
+  return <details id="istoric-cozonaci" open={open} className="card-neumorphic mb-5 space-y-3 p-4 sm:p-6"
+    onToggle={event => {
+      if (event.currentTarget === event.target) setOpen(event.currentTarget.open)
+    }}>
     <summary className="min-h-11 cursor-pointer rounded py-2 text-xl font-bold text-secondary focus-visible:outline focus-visible:outline-purple-700">
       <h2 className="inline">Comenzi de cozonaci</h2>
     </summary>

@@ -1,3 +1,4 @@
+import { currentUsername } from '../../services/session'
 import { useState, useEffect, useCallback } from 'react'
 import { useOrder } from '../../context/OrderContext'
 import { getTodayString, toBucharestDateString } from '../../utils/date'
@@ -15,7 +16,7 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
   const userId = localStorage.getItem('userId') || 'default'
   const staffNamesKey = `staffNames_${userId}`
   
-  const username = localStorage.getItem('authToken')?.trim().toLowerCase()
+  const username = currentUsername()?.trim().toLowerCase()
   const ownPickupLocation = loaded ? pickupLocations.find(location => location.trim().toLowerCase() === username) : undefined
 
   useEffect(() => {

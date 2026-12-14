@@ -1,7 +1,8 @@
+import { currentUserId } from '../services/session'
 import { useEffect, useState } from 'react'
 import axios from 'axios'
 import { useParams, useNavigate } from 'react-router-dom'
-import api, { downloadOrderPdf, orderEditingNotice } from '../services/api'
+import api, { downloadOrderPdf } from '../services/api'
 import { getAbsoluteImageUrl } from '../utils/imageUrl'
 import { getDateRecencyClass } from '../utils/dateRecency'
 import { formatBucharestDate, formatBucharestTime } from '../utils/date'
@@ -25,6 +26,7 @@ interface Photo {
 }
 
 interface OrderData {
+  createdById?: string | null
   id: string
   orderNumber: string
   clientName: string
@@ -140,8 +142,7 @@ function UserOrderDetails() {
     { title: 'Poze alte produse', photos: otherProducts },
     { title: 'Poze fără tort asociat', photos: regularPhotos },
   ]
-  const ownOrder = order.createdByUsername === localStorage.getItem('authToken')
-  const editingNotice = ownOrder ? orderEditingNotice() : null
+  const ownOrder = !!order.createdById && order.createdById === currentUserId()
 
   const reprint = async () => {
     setPrinting(true)
@@ -170,7 +171,7 @@ function UserOrderDetails() {
         >
           ← Înapoi la comenzi
         </button>
-        {ownOrder && !editingNotice && (
+        {ownOrder && (
           <>
             <button type="button" className="btn-active rounded-2xl px-6 py-3 font-bold" onClick={() => navigate(`/my-orders/${order.id}/edit`)}>
               Editează comanda
@@ -181,7 +182,6 @@ function UserOrderDetails() {
           </>
         )}
         </div>
-        {editingNotice && <p role="status" className="mb-4 rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
         {printError && <p role="alert" className="mb-4 text-red-700">{printError}</p>}
 
         <div className="text-center mb-12">

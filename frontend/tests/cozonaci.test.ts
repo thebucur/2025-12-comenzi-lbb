@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { groupCozonacSchedule } from '../src/components/cozonaci/schedule.ts'
+import {
+  deliveryDraft, dispatchSchedule, groupCozonacSchedule, productionPlan, shiftDay, stockItems, stockRequest,
+} from '../src/components/cozonaci/schedule.ts'
 import type { CozonacOrder } from '../src/components/cozonaci/types.ts'
 
 function order(number: number, pickupTime: string, overrides: Partial<CozonacOrder> = {}): CozonacOrder {
   return {
-    id: String(number), number, createdById: 'staff', locationId: 'store', locationName: 'Cofetărie',
+    id: String(number), number, locationId: 'store', locationName: 'Cofetărie',
     method: 'pickup', address: null, clientName: 'Client', phone: '0700000000',
     pickupDay: '2026-12-08', pickupTime, notes: null, cakeOrderId: null, cakeOrderNumber: null, protocol: false,
     items: [{ key: 'nuca-mare', name: 'Nucă', size: 'large', quantity: 2 }],
@@ -13,6 +15,55 @@ function order(number: number, pickupTime: string, overrides: Partial<CozonacOrd
     ...overrides,
   }
 }
+
+test('preparation and shipping batches respect the 100 order limit in both views', () => {
+  for (const [amount, expected] of [[99, [99]], [100, [100]], [101, [100, 1]]] as const) {
+    const orders = Array.from({ length: amount }, (_, n) => order(n + 1, '10:00'))
+    const plan = dispatchSchedule([...orders, order(200, '10:30', { locationId: 'other' })], 'store', '2026-12-08')
+    const groups = plan.hoursByDay[0].hours[0].locations
+    assert.deepEqual(groups.map(group => group.orders.length), expected)
+    assert.deepEqual(groups.flatMap(group => group.orders), orders)
+    assert.equal(plan.groups.size, expected.length)
+    assert.deepEqual(plan.schedulesByLocation.get('store')?.days.get('2026-12-08')?.map(({ group }) => group.orders.length), expected)
+    assert.equal(plan.hoursByDay[0].hours[0].totals[0].quantity, (amount + 1) * 2)
+  }
+})
+
+test('the free lots counted on screen are the exact IDs submitted per destination', () => {
+  const pending = [{ id: 'old', locationId: 'store' }, { id: 'new', locationId: 'other' }]
+  assert.deepEqual(deliveryDraft({}, pending), new Map([
+    ['store', { ids: [], freeShipmentIds: ['old'] }],
+    ['other', { ids: [], freeShipmentIds: ['new'] }],
+  ]))
+  assert.deepEqual(deliveryDraft({ a: 'store', b: 'store' }, pending), new Map([
+    ['store', { ids: ['a', 'b'], freeShipmentIds: ['old'] }],
+  ]))
+})
+
+test('the production plan includes unsent demand, local deficits and custom inventory without leaking balance metadata into retries', () => {
+  const custom = { key: 'custom:large:mere', name: 'Mere', size: 'large' as const, quantity: -3, locationId: 'store', updatedAt: '2026-12-08' }
+  const plan = productionPlan([], [order(1, '10:30'), order(2, '10:00', { sentAt: '2026-12-08' })], [custom])
+  assert.equal(plan.demand.get('nuca-mare'), 2)
+  assert.deepEqual(plan.deficits, [custom])
+  assert.deepEqual(stockItems(plan.products, { [custom.key]: '0' }, true), [
+    { key: 'custom:large:mere', name: 'Mere', size: 'large', quantity: 0 },
+  ])
+  assert.deepEqual(stockItems(plan.products, { [custom.key]: '0' }), [])
+})
+
+test('a stock retry reuses the pending operation and only the next confirmed sale receives a fresh ID', () => {
+  const sale = { kind: 'sell' as const, locationId: 'shop', items: order(1, '').items }
+  const first = stockRequest(sale)
+  assert.ok(first.requestId)
+  const changed = { ...sale, kind: 'undo' as const }
+  assert.deepEqual(stockRequest(changed, first), first)
+  assert.notEqual(stockRequest(sale).requestId, first.requestId)
+})
+
+test('week navigation uses calendar days across month and year boundaries', () => {
+  assert.equal(shiftDay('2026-12-29', 6), '2027-01-04')
+  assert.equal(shiftDay('2027-01-04', -6), '2026-12-29')
+})
 
 test('hour groups sort by day and exact time and omit empty intervals', () => {
   const days = groupCozonacSchedule([

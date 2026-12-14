@@ -1,4 +1,4 @@
-import type { CozonacOrder, CozonacProduct } from './types'
+import type { CozonacBalance, CozonacItem, CozonacOrder, CozonacProduct, FreeShipment } from './types'
 
 type AssortmentTotal = CozonacProduct & { total: number; remaining: number }
 
@@ -18,6 +18,24 @@ type CozonacScheduleDay = {
 
 const assortmentOrder = new Intl.Collator('ro', { sensitivity: 'base' })
 const compareNames = (first: string, second: string) => assortmentOrder.compare(first.trim(), second.trim())
+
+export function shiftDay(day: string, days: number) {
+  const date = new Date(day)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
+export const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+
+export type StockChange = {
+  locationId: string
+  kind: 'sell' | 'undo' | 'set' | 'produce'
+  items: Array<Omit<CozonacItem, 'key'> & { key?: string }>
+}
+
+export function stockRequest(change: StockChange, pending?: StockChange & { requestId: string }) {
+  return pending ?? { ...change, requestId: requestId() }
+}
 
 export const cozonacOrderHour = (time: string) => time.slice(0, 2)
 
@@ -84,4 +102,103 @@ export function groupCozonacSchedule(orders: CozonacOrder[], ownLocationId: stri
     for (const hour of summary.hours) hour.assortments.sort((a, b) => compareNames(a.name, b.name))
     return summary
   })
+}
+
+export function sumItems(items: CozonacItem[]) {
+  const grouped = new Map<string, CozonacItem>()
+  for (const item of items) {
+    const current = grouped.get(item.key)
+    if (current) current.quantity += item.quantity
+    else grouped.set(item.key, { ...item })
+  }
+  return [...grouped.values()]
+}
+
+export function productionPlan(catalog: CozonacProduct[], orders: CozonacOrder[], balances: CozonacBalance[]) {
+  const productsByKey = new Map(catalog.map(product => [product.key, product]))
+  const demand = new Map<string, number>()
+  for (const order of orders) {
+    for (const item of order.items) {
+      productsByKey.set(item.key, item)
+      if (!order.sentAt) demand.set(item.key, (demand.get(item.key) ?? 0) + item.quantity)
+    }
+  }
+  for (const balance of balances) productsByKey.set(balance.key, balance)
+  const lab = new Map(balances.filter(stock => stock.locationId === 'lab').map(stock => [stock.key, stock.quantity]))
+  const deficits = balances.filter(stock => stock.quantity < 0 && stock.locationId !== 'lab')
+  return { productsByKey, products: [...productsByKey.values()], demand, lab, deficits }
+}
+
+export function stockItems(products: CozonacProduct[], values: Record<string, string>, allowZero = false) {
+  return products.flatMap(({ key, name, size }) => {
+    const raw = values[key]
+    const quantity = Number(raw)
+    return raw?.trim() && Number.isInteger(quantity) && (allowZero ? quantity >= 0 : quantity > 0)
+      ? [{ key, name, size, quantity }] : []
+  })
+}
+
+export const MAX_DISPATCH_ORDERS = 100
+export type Group = { id: string; locationId: string; locationName: string; orders: CozonacOrder[]; batch?: string }
+type LocationSchedule = {
+  name: string
+  days: Map<string, { group: Group; label: string }[]>
+  pending: CozonacOrder[]
+}
+
+export function dispatchSchedule(orders: CozonacOrder[], locationId: string, today: string) {
+  const groups = new Map<string, Group>()
+  const schedulesByLocation = new Map<string, LocationSchedule>()
+  const days = groupCozonacSchedule(orders, undefined, today)
+  const hoursByDay = days.map(({ day, hours }) => {
+    const visible = hours.flatMap(hour => {
+      const id = `${day}/${hour.key}`
+      const byLocation = new Map<string, CozonacOrder[]>()
+      for (const order of hour.orders) {
+        if (locationId && order.locationId !== locationId) continue
+        const rows = byLocation.get(order.locationId) ?? []
+        rows.push(order)
+        byLocation.set(order.locationId, rows)
+      }
+      if (!byLocation.size) return []
+      const locations: Group[] = []
+      for (const rows of byLocation.values()) {
+        const { locationId, locationName } = rows[0]
+        const schedule: LocationSchedule = schedulesByLocation.get(locationId) ?? { name: locationName, days: new Map(), pending: [] }
+        const shifts = schedule.days.get(day) ?? []
+        const batches = Math.ceil(rows.length / MAX_DISPATCH_ORDERS)
+        for (let i = 0; i < batches; i++) {
+          const batch = batches > 1 ? `Lot ${i + 1}/${batches}` : undefined
+          const group = { id: `${id}/${locationId}/${i}`, locationId, locationName, batch,
+            orders: rows.slice(i * MAX_DISPATCH_ORDERS, (i + 1) * MAX_DISPATCH_ORDERS) }
+          groups.set(group.id, group)
+          locations.push(group)
+          shifts.push({ group, label: hour.label })
+          schedule.pending.push(...group.orders.filter(order => !order.sentAt))
+        }
+        schedule.days.set(day, shifts)
+        schedulesByLocation.set(locationId, schedule)
+      }
+      locations.sort((a, b) => compareNames(a.locationName, b.locationName))
+      return [{ id, label: hour.label, key: hour.key, locations, orders: locations.flatMap(group => group.orders),
+        totals: sumItems(hour.orders.flatMap(order => order.items)) }]
+    })
+    return { day, hours: visible }
+  }).filter(day => day.hours.length)
+  return { groups, hoursByDay, schedulesByLocation }
+}
+
+export function deliveryDraft(selected: Record<string, string>, pending: FreeShipment[]) {
+  const draft = new Map<string, { ids: string[]; freeShipmentIds: string[] }>()
+  function destination(locationId: string) {
+    const group = draft.get(locationId) ?? { ids: [], freeShipmentIds: [] }
+    draft.set(locationId, group)
+    return group
+  }
+  for (const [id, locationId] of Object.entries(selected)) destination(locationId).ids.push(id)
+  const freeOnly = draft.size === 0
+  for (const { id, locationId } of pending) {
+    if (freeOnly || draft.has(locationId)) destination(locationId).freeShipmentIds.push(id)
+  }
+  return draft
 }

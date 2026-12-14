@@ -4,6 +4,7 @@ import { useOrder } from '../../context/OrderContext'
 import { CakeType, Weight, Shape, Floors, OrderCake } from '../../types/order.types'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import PhotoUploader from '../PhotoUploader'
+import { cancelPhotoSessions } from '../../services/photoUpload'
 import { ALT_CAKE_TYPE } from '../../utils/cakeOrder'
 
 // Default values (fallback if config not available)
@@ -81,6 +82,7 @@ function Screen2Sortiment() {
   }
 
   const removeActiveCake = () => {
+    if (cake) void cancelPhotoSessions([cake.id])
     const remaining = order.cakes.filter(item => item.id !== cake?.id)
     updateOrder({ cakes: remaining })
     setActiveCakeId(remaining[0]?.id)

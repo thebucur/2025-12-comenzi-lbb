@@ -55,7 +55,7 @@ export interface CakeDetails {
   delivery?: CakeDelivery
 }
 
-/** Single cake on the order. Local `id` is for React keys only. */
+/** The local cake ID also identifies its pending photo session. */
 export interface OrderCake {
   id: string
   cakeType: CakeType | string | null
@@ -96,6 +96,7 @@ export interface Order {
   observations: string
   photos: string[]
   otherProductPhotos: string[]
+  uploadSessionId?: string
   foaieDeZaharPhoto: string | null
 
   // Patiserie checkbox — when true, the print email is sent twice

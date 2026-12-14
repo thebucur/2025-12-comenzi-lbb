@@ -1,19 +1,21 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
-import api, { downloadOrderPdf, orderEditAuthorization, orderEditingNotice } from '../../services/api'
+import api, { downloadOrderPdf, orderEditAuthorization } from '../../services/api'
 import { normalizeColorOptions, type ColorOption } from '../../constants/colors'
 import { getAbsoluteImageUrl } from '../../utils/imageUrl'
 import { getDateRecencyClass } from '../../utils/dateRecency'
-import { formatBucharestDate, formatBucharestTime } from '../../utils/date'
+import { formatBucharestDate, formatBucharestTime, toBucharestDateString } from '../../utils/date'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import type { CakeDecoration, CakeDetails } from '../../types/order.types'
+import type { CakeDecoration, CakeDelivery } from '../../types/order.types'
+import { cakeFields, type CakeData } from '../../utils/orderDeliveries'
+import { CakeDeliveryFields } from '../CakeDeliveryEditor'
 import { emptyCakeDecoration, getCakeDecoration, groupOrderPhotos } from '../../utils/cakeOrder'
 import CakeExtraDetails from '../CakeExtraDetails'
 import CakePhotoGallery from '../CakePhotoGallery'
 import OrderPhotoEditor, { type NewOrderPhoto } from '../OrderPhotoEditor'
-import OrderTimeFields from '../OrderTimeFields'
+import OrderTimeFields, { normalizeOrderTime } from '../OrderTimeFields'
 
 const defaultCakeTypes = ['MOUSSE DE CIOCOLATĂ NEAGRĂ', 'MOUSSE DE FRUCTE', 'MOUSSE DE VANILIE', 'MOUSSE DE CAFEA', 'MOUSSE DE LĂMÂIE', 'MOUSSE DE COCO', 'MOUSSE DE MENTĂ', 'MOUSSE DE ZMEURĂ', 'MOUSSE DE CĂPȘUNI', 'MOUSSE DE ANANAS', 'MOUSSE DE MANGOSTEEN', 'MOUSSE DE PISTACHIO', 'MOUSSE DE CARAMEL', 'MOUSSE DE BANANĂ', 'MOUSSE DE CIREȘE', 'MOUSSE DE PORTOCALĂ', 'MOUSSE DE MIRABELLE', 'ALT TIP']
 const defaultWeights = ['1 KG', '1.5 KG', '2 KG', '2.5 KG', '3 KG', 'ALTĂ GREUTATE']
@@ -78,18 +80,6 @@ function PhotoGrid({
   )
 }
 
-interface CakeData {
-  id?: string
-  position?: number
-  cakeType: string | null
-  weight: string | null
-  customWeight: string | null
-  shape: string | null
-  floors: string | null
-  details?: CakeDetails | null
-  photoKey?: string | null
-}
-
 interface OrderData {
   id: string
   orderNumber: string
@@ -121,28 +111,15 @@ const emptyCake: CakeData = { cakeType: null, weight: null, customWeight: null, 
 function prepareOrderForEdit(order: OrderData): Partial<OrderData> {
   return {
     ...order,
-    pickupDate: order.pickupDate ? new Date(order.pickupDate).toISOString().slice(0, 10) : '',
+    phoneNumber: formatPhoneDisplay(order.phoneNumber),
+    pickupDate: order.pickupDate ? toBucharestDateString(order.pickupDate) : '',
     cakes: order.cakes.length > 0 ? order.cakes.map(cake => ({ ...cake })) : [{ ...emptyCake }],
   }
-}
-
-function cakeFields(cakes: CakeData[]) {
-  return cakes.map((cake, index) => ({
-    id: cake.id,
-    position: cake.position ?? index + 1,
-    cakeType: cake.cakeType || null,
-    weight: cake.weight || null,
-    customWeight: cake.customWeight || null,
-    shape: cake.shape || null,
-    floors: cake.floors || null,
-    decoration: cake.details?.decoration,
-  })).filter(cake => cake.cakeType || cake.weight || cake.customWeight || cake.shape || cake.floors)
 }
 
 function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
-  const editingNotice = orderEditingNotice(!ownerMode)
   const config = useInstallationConfig()
   const [order, setOrder] = useState<OrderData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -169,11 +146,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
 
   useEffect(() => {
     const fetchOrder = async () => {
-      if (ownerMode && editingNotice) {
-        setError(editingNotice)
-        setLoading(false)
-        return
-      }
       try {
         const response = ownerMode
           ? await api.get(`/orders/${id}/editable`, orderEditAuthorization())
@@ -194,7 +166,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
     if (id) {
       fetchOrder()
     }
-  }, [id, ownerMode, editingNotice])
+  }, [id, ownerMode])
 
   const backPath = ownerMode ? `/my-orders/${id}` : '/dashboard'
   const backLabel = ownerMode ? 'Înapoi la comandă' : 'Înapoi la panou'
@@ -257,6 +229,14 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
       setEditError('Completează numele clientului, persoana care preia comanda și data.')
       return
     }
+    if (!(editForm.deliveryMethod === 'ridicare' ? editForm.location : editForm.address)?.trim()) {
+      setEditError('Completează locația de ridicare sau adresa de livrare.')
+      return
+    }
+    if (editForm.advance != null && (!Number.isFinite(editForm.advance) || editForm.advance < 0)) {
+      setEditError('Avansul trebuie să fie o sumă pozitivă sau zero.')
+      return
+    }
     if (newPhotos.length > 12) {
       setEditError('Poți adăuga cel mult 12 imagini la o salvare.')
       return
@@ -274,11 +254,10 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
         staffName: editForm.staffName,
         tomorrowVerification: undefined,
         phoneNumber: phoneDigits,
-        pickupDate: editForm.pickupDate ? new Date(editForm.pickupDate as string).toISOString() : order.pickupDate,
-        advance: editForm.advance != null ? Number(editForm.advance) : null,
-        ...(!ownerMode ? { createdByUsername: editForm.createdByUsername || null } : {}),
-        location: editForm.location || null,
-        address: editForm.address || null,
+        pickupDate: editForm.pickupDate === toBucharestDateString(order.pickupDate) ? order.pickupDate : editForm.pickupDate,
+        advance: editForm.advance ?? null,
+        location: editForm.deliveryMethod === 'ridicare' ? editForm.location : null,
+        address: editForm.deliveryMethod === 'livrare' ? editForm.address : null,
         pickupTime: editForm.pickupTime || null,
         ...(cakesChanged ? { cakes } : {}),
         otherProducts: editForm.otherProducts || null,
@@ -444,7 +423,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
           </button>
           <button
             onClick={openEditModal}
-            disabled={Boolean(editingNotice)}
             className="btn-active px-6 py-3 rounded-2xl font-bold hover:scale-105 transition-all inline-flex items-center gap-2 disabled:opacity-50"
           >
             ✏️ Editează
@@ -463,7 +441,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
             🖨️ Print
           </button>}
         </div>
-        {editingNotice && <p role="status" className="mb-6 rounded-xl bg-amber-50 p-3 text-amber-900">{editingNotice}</p>}
         {saved && <p role="status" className="mb-6 font-semibold text-green-800">Comanda a fost salvată.</p>}
 
         <div className="text-center mb-12">
@@ -741,15 +718,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                         </p>
                       )}
                     </div>
-                    {!ownerMode && <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Locație preluare</label>
-                      <input
-                        type="text"
-                        value={editForm.createdByUsername ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, createdByUsername: e.target.value }))}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                      />
-                    </div>}
                     <div className="min-w-0">
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Livrare *</label>
                       <select
@@ -808,6 +776,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Avans (RON)</label>
                       <input
                         type="number"
+                        min="0"
                         step="0.01"
                         value={editForm.advance ?? ''}
                         onChange={(e) => setEditForm((f) => ({ ...f, advance: e.target.value ? parseFloat(e.target.value) : undefined }))}
@@ -826,6 +795,8 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                           ...f,
                           cakes: (f.cakes ?? []).map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item),
                         }))
+                      const setDelivery = (delivery?: CakeDelivery) =>
+                        patchCake({ details: { ...cake.details, delivery } })
                       const patchDecoration = (patch: Partial<CakeDecoration>) =>
                         patchCake({ details: { ...cake.details, decoration: { ...decoration, ...patch } } })
                       return (
@@ -896,6 +867,21 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                               </select>
                             </div>
                           </div>
+                          {index > 0 && <div className="space-y-3 border-t border-primary/30 pt-3">
+                            <label className="flex items-center gap-2 text-sm font-bold text-secondary">
+                              <input type="checkbox" className="h-5 w-5 accent-accent-purple"
+                                checked={!!cake.details?.delivery}
+                                onChange={event => setDelivery(event.target.checked ? {
+                                  deliveryMethod: editForm.deliveryMethod === 'livrare' ? 'livrare' : 'ridicare',
+                                  location: editForm.location ?? null, address: editForm.address ?? null,
+                                  pickupDate: editForm.pickupDate ?? '', pickupTime: normalizeOrderTime(editForm.pickupTime) || null,
+                                } : undefined)} />
+                              Livrare separată pentru tortul {index + 1}
+                            </label>
+                            {cake.details?.delivery
+                              ? <CakeDeliveryFields draft={cake.details.delivery} onChange={setDelivery} />
+                              : <p className="text-sm text-secondary/80">Aceeași livrare ca la primul tort.</p>}
+                          </div>}
                           {(cake.id || cake.cakeType) && <>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-primary/30 pt-3">
                               {([

@@ -1,0 +1,134 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isAxiosError } from 'axios'
+import api, { orderEditAuthorization } from '../../services/api'
+import { stockRequest, type StockChange } from './schedule'
+import type { CozonacBootstrap } from './types'
+
+export function cozonacError(error: unknown, fallback: string) {
+  return isAxiosError(error) && typeof error.response?.data?.error === 'string' ? error.response.data.error : fallback
+}
+
+export function useCozonacBootstrap(admin: boolean, from: string, to: string) {
+  const [data, setData] = useState<CozonacBootstrap | null>(null)
+  const [error, setError] = useState('')
+  const controller = useRef<AbortController | null>(null)
+  const active = useRef<{ admin: boolean; from: string; to: string; version?: string }>()
+
+  const refresh = useCallback(async (poll = false) => {
+    const range = active.current
+    if (!range) return
+    const { admin, from, to } = range
+    if (!from || !to || from > to || document.visibilityState === 'hidden') return
+    if (poll && controller.current) return
+    controller.current?.abort()
+    const request = new AbortController()
+    controller.current = request
+    try {
+      const response = await api.get<CozonacBootstrap>('/cozonaci/bootstrap', {
+        ...orderEditAuthorization(admin),
+        params: { from, to, version: poll ? range.version : undefined },
+        signal: request.signal,
+      })
+      if (request.signal.aborted) return
+      if (response.status !== 204) {
+        range.version = response.data.version
+        setData(response.data)
+      }
+      setError('')
+    } catch (reason) {
+      if (!request.signal.aborted) setError(cozonacError(reason, 'Nu am putut actualiza datele despre cozonaci.'))
+    } finally {
+      if (controller.current === request) controller.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    active.current = { admin, from, to }
+    void refresh()
+    const poll = () => void refresh(true)
+    const visibilityChanged = () => {
+      if (document.visibilityState === 'hidden') controller.current?.abort()
+      else poll()
+    }
+    const timer = window.setInterval(poll, 15_000)
+    document.addEventListener('visibilitychange', visibilityChanged)
+    return () => {
+      document.removeEventListener('visibilitychange', visibilityChanged)
+      window.clearInterval(timer)
+      controller.current?.abort()
+      active.current = undefined
+    }
+  }, [refresh, admin, from, to])
+
+  return { data, error, refresh }
+}
+
+// An ambiguous response must be resolved with the original payload, even if polling has changed the balance.
+export function useStockRequest(admin = false) {
+  const [pending, setPending] = useState<ReturnType<typeof stockRequest>>()
+  async function save(change: StockChange) {
+    const operation = stockRequest(change, pending)
+    try {
+      await api.post('/cozonaci/stock', operation, orderEditAuthorization(admin))
+      setPending(undefined)
+    } catch (error) {
+      const status = isAxiosError(error) ? error.response?.status : undefined
+      setPending(status && [400, 403, 404, 409].includes(status) ? undefined : operation)
+      throw error
+    }
+  }
+  return { save, pending }
+}
+
+export async function openPdf(path: string, payload?: object) {
+  const config = { ...orderEditAuthorization(true), responseType: 'blob' as const }
+  const { data } = payload ? await api.post<Blob>(path, payload, config) : await api.get<Blob>(path, config)
+  const url = URL.createObjectURL(data)
+  const key = path.split('/').at(-1)?.slice(0, 8)
+  const filename = path.includes('summary') ? 'sumar-cozonaci.pdf'
+    : path.includes('/hour/') ? `raport-interval-cozonaci-${key}.pdf` : `fisa-livrare-${key}.pdf`
+  downloadPdf(url, filename)
+  window.setTimeout(() => URL.revokeObjectURL(url), 120_000)
+}
+
+export function downloadPdf(url: string, filename: string) {
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+}
+
+export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/archive', filter: string) {
+  const [rows, setRows] = useState<T[]>([])
+  const [next, setNext] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController>()
+  const load = useCallback(async (after?: string) => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setLoading(true)
+    setError('')
+    try {
+      const inventory = resource === 'inventory-history'
+      const { data } = await api.get<{ movements: T[]; reports: T[]; next: string | null }>(`/cozonaci/${resource}`, {
+        ...orderEditAuthorization(true), signal: controller.signal,
+        params: inventory ? { locationId: filter, after } : { type: filter, after },
+      })
+      if (controller.signal.aborted) return
+      const page = inventory ? data.movements : data.reports
+      setRows(current => after ? [...current, ...page] : page)
+      setNext(data.next)
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(cozonacError(reason, 'Istoricul nu s-a putut încărca.'))
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }, [resource, filter])
+  useEffect(() => {
+    void load()
+    return () => request.current?.abort()
+  }, [load])
+  return { rows, next, loading, error, load }
+}

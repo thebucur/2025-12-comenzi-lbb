@@ -4,26 +4,26 @@ import { generatePDF } from '../services/pdf.service'
 import { sendOrderEmail, getDevCcEmail } from '../services/email.service'
 import prisma from '../lib/prisma'
 import fs from 'fs'
-import { authenticate } from '../middleware/auth.middleware'
-import { authenticateOrderEditor, requireOrderAdmin, requireOwnOrder } from '../middleware/order-edit-session'
+import { authenticateOrderEditor, requireOrderAdmin, requireOwnOrder, requireOrderAccess } from '../middleware/order-edit-session'
 import { getOrderDetails, updateOwnOrder } from '../controllers/admin.controller'
 import { uploadOrderPhotos } from '../middleware/upload.middleware'
 
 const router = Router()
+router.use(authenticateOrderEditor)
 
 router.post('/', createOrder)
 router.get('/next-number', getNextOrderNumber)
-router.get('/delivery-locations', authenticate, getDeliveryLocations)
-router.get('/my-orders', authenticate, getUserOrders)
-router.get('/staff-names', authenticate, getMyStaffNames)
-router.put('/staff-names', authenticate, updateMyStaffNames)
-router.get('/:id/editable', authenticateOrderEditor, requireOwnOrder, getOrderDetails)
-router.put('/:id', authenticateOrderEditor, requireOwnOrder, uploadOrderPhotos, updateOwnOrder)
-router.get('/:id/print', authenticateOrderEditor, requireOwnOrder, (req, res) => serveOrderPDF(req, res, false))
-router.get('/:id', getOrder)
-router.get('/', authenticateOrderEditor, requireOrderAdmin, listOrders)
+router.get('/delivery-locations', getDeliveryLocations)
+router.get('/my-orders', getUserOrders)
+router.get('/staff-names', getMyStaffNames)
+router.put('/staff-names', updateMyStaffNames)
+router.get('/:id/editable', requireOwnOrder, getOrderDetails)
+router.put('/:id', requireOwnOrder, uploadOrderPhotos, updateOwnOrder)
+router.get('/:id/print', requireOwnOrder, (req, res) => serveOrderPDF(req, res, false))
+router.get('/:id', requireOrderAccess, getOrder)
+router.get('/', requireOrderAdmin, listOrders)
 
-const FALLBACK_EMAIL = 'abucur@gmail.com'
+const FALLBACK_EMAIL = process.env.ORDER_RECIPIENT_EMAIL || ''
 
 async function getConfiguredRecipientEmail(): Promise<string> {
   try {
@@ -33,7 +33,7 @@ async function getConfiguredRecipientEmail(): Promise<string> {
     if (config && config.value && typeof config.value === 'object') {
       const val = config.value as Record<string, unknown>
       if (typeof val.recipientEmail === 'string' && val.recipientEmail) {
-        return val.recipientEmail
+        return val.recipientEmail.trim()
       }
     }
   } catch (err) {
@@ -42,22 +42,10 @@ async function getConfiguredRecipientEmail(): Promise<string> {
   return FALLBACK_EMAIL
 }
 
-function getEmailErrorMessage(err: unknown): string {
-  if (err && typeof err === 'object' && 'response' in err) {
-    const res = (err as { response?: { data?: { error?: string; error_description?: string; message?: string } } }).response
-    const data = res?.data
-    if (data?.error_description) return data.error_description
-    if (data?.error) return data.error
-    if (data?.message) return data.message
-  }
-  if (err instanceof Error) return err.message
-  return String(err)
-}
-
-router.post('/:id/generate-pdf', async (req, res) => {
+router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
   try {
     const { id } = req.params
-    const { sendEmail: shouldSendEmail, recipientEmail } = req.body || {}
+    const { sendEmail: shouldSendEmail } = req.body || {}
     const { filepath: pdfPath, orderNumber, splitDelivery } = await generatePDF(id)
 
     // Look up hasPastry to decide whether to send the email twice
@@ -66,8 +54,8 @@ router.post('/:id/generate-pdf', async (req, res) => {
       select: { hasPastry: true },
     })
 
-    const targetEmail = recipientEmail || await getConfiguredRecipientEmail()
-    const willSendEmail = shouldSendEmail !== false && !!targetEmail
+    const targetEmail = await getConfiguredRecipientEmail()
+    const willSendEmail = shouldSendEmail === true && !!targetEmail && /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(targetEmail)
 
     let emailSent = false
     let emailError: string | undefined
@@ -92,32 +80,22 @@ router.post('/:id/generate-pdf', async (req, res) => {
           }
         }
         emailSent = true
-        console.log(
-          `[Email] Trimis cu succes comanda #${orderNumber} către ${targetEmail}${
-            order?.hasPastry ? ' (x2 cu patiserie)' : ''
-          }${ccEmail ? ` (CC: ${ccEmail})` : ''}`,
-        )
-      } catch (err) {
-        emailError = getEmailErrorMessage(err)
-        console.error(`[Email] Eroare comanda #${orderNumber}:`, emailError, err)
+      } catch {
+        emailError = 'Trimiterea e-mailului a eșuat. Verifică setările sau contactează administratorul.'
       }
+    } else if (shouldSendEmail === true) {
+      emailError = 'Adresa destinatarului nu este configurată corect.'
     }
 
     res.json({
       success: true,
-      pdfPath,
       emailQueued: willSendEmail,
-      emailSent: willSendEmail ? emailSent : undefined,
+      emailSent: shouldSendEmail === true ? emailSent : undefined,
       emailError: emailError ?? undefined,
     })
   } catch (error) {
     console.error('Error generating PDF:', error)
-    console.error('Error stack:', error instanceof Error ? error.stack : 'No stack trace')
-    res.status(500).json({ 
-      error: 'Failed to generate PDF',
-      message: error instanceof Error ? error.message : 'Unknown error',
-      details: process.env.NODE_ENV === 'development' ? (error instanceof Error ? error.stack : String(error)) : undefined
-    })
+    res.status(500).json({ error: 'Failed to generate PDF' })
   }
 })
 
@@ -140,7 +118,7 @@ async function serveOrderPDF(req: Request, res: Response, persistPath: boolean) 
   }
 }
 
-router.get('/:id/pdf', (req, res) => serveOrderPDF(req, res, true))
+router.get('/:id/pdf', requireOrderAccess, (req, res) => serveOrderPDF(req, res, false))
 
 export default router
 
