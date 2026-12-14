@@ -5,7 +5,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import { displayCakeType, emptyCakeDecoration, findPossibleCakeExclusion, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import { displayCakeType, emptyCakeDecoration, findUnlistedCakeExclusion, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
 import type { CakeDelivery } from '../../types/order.types'
 import CakeExclusionFields from '../CakeExclusionFields'
 import CakeDeliveryEditor from '../CakeDeliveryEditor'
@@ -42,10 +42,10 @@ function Screen4Finalizare() {
   const exclusionEditor = useRef<HTMLDivElement>(null)
   const confirmedCakes = order.cakes.filter(isCakeValid)
   const exclusionWarnings = confirmedCakes.flatMap((cake, index) => {
-    if (formatCakeExclusions(cake.details?.excludedIngredients)) return []
+    const ingredients = cake.details?.excludedIngredients
     const decor = getCakeDecoration(cake, index, order)
-    const observation = findPossibleCakeExclusion(decor?.observations)
-    const decorDetail = findPossibleCakeExclusion(decor?.decorDetails)
+    const observation = findUnlistedCakeExclusion(decor?.observations, ingredients)
+    const decorDetail = findUnlistedCakeExclusion(decor?.decorDetails, ingredients)
     if (!observation && !decorDetail) return []
     return [{ id: cake.id, number: index + 1, phrase: observation ?? decorDetail, source: observation ? 'Observații' : 'Detalii decor' }]
   })

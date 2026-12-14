@@ -7,11 +7,21 @@ export function formatCakeExclusions(ingredients: readonly string[] = []) {
     .map(ingredient => `FĂRĂ ${ingredient.toLocaleUpperCase('ro-RO')}`).join(' · ')
 }
 
-export function findPossibleCakeExclusion(notes: string | null | undefined) {
-  const match = /(?:^|[^\p{L}])(f[aă]r[aă](?!\p{L})[^\n.,;!?]*)/iu.exec(notes ?? '')
-  const phrase = match?.[1].trim()
-  if (!phrase) return null
-  return phrase.length > 65 ? `${phrase.slice(0, 62).trimEnd()}…` : phrase
+function normalizedIngredient(value: string) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('ro-RO')
+    .trim().replace(/^fara\b\s*/u, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+export function findUnlistedCakeExclusion(notes: string | null | undefined, ingredients: readonly string[] = []) {
+  const listed = new Set(ingredients.map(normalizedIngredient).filter(Boolean))
+  const phrases = (notes ?? '').normalize('NFC').matchAll(/(?<!\p{L})(f[aă]r[aă](?!\p{L})(?:(?!\bf[aă]r[aă](?!\p{L}))[^\n.,;!?])*)/giu)
+  for (const [, value] of phrases) {
+    const phrase = value.trim().replace(/\s+(?:și|si|sau)$/iu, '')
+    if (!listed.has(normalizedIngredient(phrase))) {
+      return phrase.length > 65 ? `${phrase.slice(0, 62).trimEnd()}…` : phrase
+    }
+  }
+  return null
 }
 
 export function cakeFloorOptions(configured: readonly Floors[] = ['2', '3', '4', '5']): Floors[] {
