@@ -9,7 +9,8 @@ import { formatBucharestDate, formatBucharestTime } from '../../utils/date'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
 import type { CakeDecoration, CakeDetails } from '../../types/order.types'
-import { emptyCakeDecoration, getCakeDecoration, groupOrderPhotos } from '../../utils/cakeOrder'
+import { emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, groupOrderPhotos, hasPossibleCakeExclusion } from '../../utils/cakeOrder'
+import CakeExclusionFields from '../CakeExclusionFields'
 import CakeExtraDetails from '../CakeExtraDetails'
 import CakePhotoGallery from '../CakePhotoGallery'
 import OrderPhotoEditor, { type NewOrderPhoto } from '../OrderPhotoEditor'
@@ -136,6 +137,7 @@ function cakeFields(cakes: CakeData[]) {
     shape: cake.shape || null,
     floors: cake.floors || null,
     decoration: cake.details?.decoration,
+    excludedIngredients: cake.details?.excludedIngredients,
   })).filter(cake => cake.cakeType || cake.weight || cake.customWeight || cake.shape || cake.floors)
 }
 
@@ -551,7 +553,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                     {cake.cakeType && (
                       <div className="bg-primary/50 p-4 rounded-2xl">
                         <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
-                        <p className="font-bold text-secondary text-lg">{cake.cakeType}</p>
+                        <p className="font-bold text-secondary text-lg">{[cake.cakeType, formatCakeExclusions(cake.details?.excludedIngredients)].filter(Boolean).join(' · ')}</p>
                       </div>
                     )}
                     {cake.weight && (
@@ -897,6 +899,11 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                             </div>
                           </div>
                           {(cake.id || cake.cakeType) && <>
+                            <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients =>
+                              patchCake({ details: { ...cake.details, excludedIngredients } })} />
+                            {!formatCakeExclusions(cake.details?.excludedIngredients) && hasPossibleCakeExclusion(decoration.observations) && (
+                              <p className="text-sm font-semibold text-amber-900">Trebuie exclus un ingredient? Adaugă-l ca să apară lângă tipul tortului.</p>
+                            )}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-primary/30 pt-3">
                               {([
                                 { key: 'coating', label: 'Îmbrăcat în', options: coatings },

@@ -53,6 +53,7 @@ export interface CakeDelivery {
 export interface CakeDetails {
   decoration?: CakeDecoration
   delivery?: CakeDelivery
+  excludedIngredients?: string[]
 }
 
 /** Single cake on the order. Local `id` is for React keys only. */

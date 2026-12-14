@@ -2,6 +2,15 @@ import type { CakeDecoration, CakeType, Floors, Order, OrderCake, Shape, Weight 
 
 export const ALT_CAKE_TYPE = 'ALT TIP'
 
+export function formatCakeExclusions(ingredients: readonly string[] = []) {
+  return ingredients.map(ingredient => ingredient.trim().replace(/^f[aă]r[aă]\s+/i, '')).filter(Boolean)
+    .map(ingredient => `FĂRĂ ${ingredient.toLocaleUpperCase('ro-RO')}`).join(' · ')
+}
+
+export function hasPossibleCakeExclusion(observations: string | null | undefined) {
+  return /(^|[^\p{L}])f[aă]r[aă](?=$|[^\p{L}])/iu.test(observations ?? '')
+}
+
 export const emptyCakeDecoration: CakeDecoration = {
   coating: null, colors: [], decorType: null, decorDetails: '', observations: '',
 }

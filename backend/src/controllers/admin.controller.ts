@@ -143,8 +143,11 @@ async function saveOrder(req: Request, res: Response, ownerOnly: boolean) {
           if (!cakeType && !weight && !customWeight && !shape && !floors) return null
           const position = typeof v.position === 'number' ? v.position : idx + 1
           const previous = order.cakes.find(cake => typeof v.id === 'string' ? cake.id === v.id : cake.position === position)
-          const decoration = v.decoration === undefined ? undefined : normalizeCakeDetails({ decoration: v.decoration }, position, { requireCompleteDecoration: false })?.decoration
-          if (decoration && position === 1) Object.assign(updateData, decoration)
+          const details = normalizeCakeDetails({
+            decoration: v.decoration,
+            excludedIngredients: v.excludedIngredients,
+          }, position, { requireCompleteDecoration: false })
+          if (details?.decoration && position === 1) Object.assign(updateData, details.decoration)
           return {
             id: previous?.id,
             position,
@@ -153,7 +156,7 @@ async function saveOrder(req: Request, res: Response, ownerOnly: boolean) {
             customWeight,
             shape,
             floors,
-            details: decoration ? { ...getCakeDetails(previous?.details), decoration } : previous?.details ?? undefined,
+            details: details ? { ...getCakeDetails(previous?.details), ...details } : previous?.details ?? undefined,
             photoKey: previous?.photoKey ?? undefined,
           }
         })

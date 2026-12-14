@@ -4,6 +4,7 @@ import { useOrder } from '../../context/OrderContext'
 import { CakeType, Weight, Shape, Floors, OrderCake } from '../../types/order.types'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import PhotoUploader from '../PhotoUploader'
+import CakeExclusionFields from '../CakeExclusionFields'
 import { ALT_CAKE_TYPE } from '../../utils/cakeOrder'
 
 // Default values (fallback if config not available)
@@ -214,6 +215,11 @@ function Screen2Sortiment() {
                   )}
                 </div>
               </div>
+
+              <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients => {
+                updateOrder(current => ({ cakes: current.cakes.map(item => item.id === cake.id
+                  ? { ...item, details: { ...item.details, excludedIngredients } } : item) }))
+              }} />
 
               <div className="card-neumorphic">
                 <h3 className="text-xl font-bold text-secondary mb-6">⚖️ Greutate</h3>

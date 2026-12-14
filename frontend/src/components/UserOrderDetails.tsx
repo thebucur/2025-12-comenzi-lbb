@@ -6,7 +6,7 @@ import { getAbsoluteImageUrl } from '../utils/imageUrl'
 import { getDateRecencyClass } from '../utils/dateRecency'
 import { formatBucharestDate, formatBucharestTime } from '../utils/date'
 import { formatPhoneDisplay } from '../utils/phone'
-import { getCakeDecoration, groupOrderPhotos } from '../utils/cakeOrder'
+import { formatCakeExclusions, getCakeDecoration, groupOrderPhotos } from '../utils/cakeOrder'
 import type { CakeDetails } from '../types/order.types'
 import CakeExtraDetails from './CakeExtraDetails'
 import CakePhotoGallery from './CakePhotoGallery'
@@ -262,7 +262,7 @@ function UserOrderDetails() {
               {cakes.map((cake, index) => (
                 <section key={cake.id ?? index} aria-labelledby={`order-cake-${index}`} className="space-y-3 rounded-2xl border border-secondary/15 p-4">
                   <h3 id={`order-cake-${index}`} className="font-bold text-secondary">Tort {index + 1}</h3>
-                  <p className="text-secondary">{[cake.cakeType, cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,
+                  <p className="text-secondary">{[cake.cakeType, formatCakeExclusions(cake.details?.excludedIngredients), cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,
                     cake.shape, cake.floors && `${cake.floors} ${Number(cake.floors) === 1 ? 'etaj' : 'etaje'}`].filter(Boolean).join(' · ')}</p>
                   <CakeExtraDetails details={{ ...cake.details, decoration: getCakeDecoration(cake, index, order) }} />
                   <CakePhotoGallery cakeNumber={index + 1} photos={byCake[index]} />

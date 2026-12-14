@@ -14,7 +14,7 @@ export type CakeDecoration = {
   observations: string
 }
 
-export type CakeDetails = { delivery?: CakeDelivery; decoration?: CakeDecoration }
+export type CakeDetails = { delivery?: CakeDelivery; decoration?: CakeDecoration; excludedIngredients?: string[] }
 
 export class InvalidCakeDetails extends Error {}
 
@@ -23,7 +23,9 @@ const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 export function normalizeCakeDetails(value: unknown, position: number, { requireCompleteDecoration = true } = {}): CakeDetails | undefined {
   if (value == null) return undefined
   if (typeof value !== 'object' || Array.isArray(value)) throw new InvalidCakeDetails(`Detalii invalide pentru tortul ${position}.`)
-  const { delivery, decoration } = value as { delivery?: Record<string, unknown>; decoration?: Record<string, unknown> }
+  const { delivery, decoration, excludedIngredients } = value as {
+    delivery?: Record<string, unknown>; decoration?: Record<string, unknown>; excludedIngredients?: unknown
+  }
   const details: CakeDetails = {}
   if (delivery != null) {
     const deliveryMethod = delivery.deliveryMethod
@@ -52,7 +54,14 @@ export function normalizeCakeDetails(value: unknown, position: number, { require
       observations: text(decoration.observations),
     }
   }
-  return details.delivery || details.decoration ? details : undefined
+  if (excludedIngredients !== undefined) {
+    if (!Array.isArray(excludedIngredients) || excludedIngredients.length > 12 ||
+        excludedIngredients.some(ingredient => typeof ingredient !== 'string' || ingredient.length > 120 || /[\r\n]/.test(ingredient))) {
+      throw new InvalidCakeDetails(`Verifică ingredientele de exclus pentru tortul ${position}.`)
+    }
+    details.excludedIngredients = excludedIngredients.map(ingredient => text(ingredient).replace(/^f[aă]r[aă]\s+/i, '')).filter(Boolean)
+  }
+  return Object.keys(details).length ? details : undefined
 }
 
 export function getCakeDetails(value: unknown): CakeDetails {

@@ -569,7 +569,9 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
           })
           doc.moveDown(0.2)
         }
-        addField('Tip', cake.cakeType, { highlightColor: '#90EE90' })
+        const exclusions = (getCakeDetails(cake.details).excludedIngredients ?? [])
+          .map(ingredient => `FĂRĂ ${ingredient.toLocaleUpperCase('ro-RO')}`)
+        addField('Tip', [cake.cakeType, ...exclusions].filter(Boolean).join(' · '), { highlightColor: '#90EE90' })
         addField(
           'Greutate',
           cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,

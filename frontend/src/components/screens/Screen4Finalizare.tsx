@@ -5,8 +5,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import { displayCakeType, emptyCakeDecoration, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import { displayCakeType, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, hasPossibleCakeExclusion, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
 import type { CakeDelivery } from '../../types/order.types'
+import CakeExclusionFields from '../CakeExclusionFields'
 import CakeDeliveryEditor from '../CakeDeliveryEditor'
 import CakePhotoGallery from '../CakePhotoGallery'
 import CakeExtraDetails from '../CakeExtraDetails'
@@ -36,6 +37,7 @@ function Screen4Finalizare() {
   const [, setSearchParams] = useSearchParams()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [deliveryCakeId, setDeliveryCakeId] = useState<string | null>(null)
+  const [exclusionCakeId, setExclusionCakeId] = useState<string | null>(null)
   const confirmedCakes = order.cakes.filter(isCakeValid)
   const cakeSessionIds = confirmedCakes.map(cake => cake.id).join(',')
   const defaultDelivery: CakeDelivery = {
@@ -481,14 +483,31 @@ function Screen4Finalizare() {
               <p className="font-bold text-secondary">🚫 NU ARE TORT</p>
             </div>
           ) : (
-            confirmedCakes.map((cake, index) => (
-              <section key={cake.id} aria-labelledby={`summary-cake-${cake.id}`} className="space-y-4 rounded-2xl border border-secondary/15 p-4 md:col-span-2">
+            confirmedCakes.map((cake, index) => {
+              const exclusions = formatCakeExclusions(cake.details?.excludedIngredients)
+              const showHint = !exclusions && hasPossibleCakeExclusion(getCakeDecoration(cake, index, order)?.observations)
+              return <section key={cake.id} aria-labelledby={`summary-cake-${cake.id}`} className="space-y-4 rounded-2xl border border-secondary/15 p-4 md:col-span-2">
                 <h4 id={`summary-cake-${cake.id}`} className="font-bold text-secondary">Tort {index + 1}</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {cake.cakeType && (
                     <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
                       <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
-                      <p className="font-bold text-secondary">{displayCakeType(cake)}</p>
+                      <p className="break-words font-bold text-secondary">
+                        {displayCakeType(cake)}{exclusions && <span className="text-amber-900"> · {exclusions}</span>}
+                      </p>
+                      {showHint && <p className="mt-2 text-sm font-semibold text-amber-900">
+                        Trebuie exclus un ingredient? Adaugă-l ca să apară lângă tipul tortului.
+                      </p>}
+                      {showHint && exclusionCakeId !== cake.id && <button type="button"
+                        className="mt-2 text-sm font-bold text-purple-800 underline" onClick={() => setExclusionCakeId(cake.id)}>
+                        Completează ingredientele de exclus
+                      </button>}
+                      {exclusionCakeId === cake.id && <div className="mt-3">
+                        <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients => {
+                          updateOrder(current => ({ cakes: current.cakes.map(item => item.id === cake.id
+                            ? { ...item, details: { ...item.details, excludedIngredients } } : item) }))
+                        }} />
+                      </div>}
                     </div>
                   )}
                   {cake.weight && (
@@ -541,7 +560,7 @@ function Screen4Finalizare() {
                   onCancel={() => setDeliveryCakeId(null)}
                 />}
               </section>
-            ))
+            })
           )}
         </div>
 
