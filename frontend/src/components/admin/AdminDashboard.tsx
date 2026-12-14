@@ -1,14 +1,14 @@
 import axios from 'axios'
-import { useEffect, useState, useRef, useMemo, Fragment } from 'react'
+import { lazy, useEffect, useState, useRef, useMemo, Fragment } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import JSZip from 'jszip'
-import api from '../../services/api'
+import api, { logout } from '../../services/api'
 import { getInventoriesByDate } from '../../services/inventory.api'
 import { getDateRecencyClass } from '../../utils/dateRecency'
 import { getTodayString, formatBucharestDate, formatBucharestDateTime, formatBucharestTime, toBucharestDateString } from '../../utils/date'
 import { formatPhoneDisplay } from '../../utils/phone'
-import InventoryProductsManager from './InventoryProductsManager'
-import ReportsView from './ReportsView'
+
+const InventoryProductsManager = lazy(() => import('./InventoryProductsManager'))
+const ReportsView = lazy(() => import('./ReportsView'))
 
 // Helper component for date group checkbox with indeterminate state
 function DateGroupCheckbox({ 
@@ -592,10 +592,8 @@ function AdminDashboard() {
     return displayed === digits ? [digits] : [digits, displayed]
   }
 
-  const handleAdminLogout = () => {
-    localStorage.removeItem('adminAuthToken')
-    window.dispatchEvent(new Event('adminAuthChange'))
-    navigate('/', { replace: true })
+  const handleAdminLogout = async () => {
+    if (await logout(true)) navigate('/', { replace: true })
   }
 
   // Update activeTab when URL parameter changes
@@ -1069,20 +1067,13 @@ function AdminDashboard() {
     setIsDownloading(true)
 
     try {
+      const { default: JSZip } = await import('jszip')
       const zip = new JSZip()
       const selectedOrderList = orders.filter((o) => selectedOrders.has(o.id))
 
       // Process each selected order
       for (const order of selectedOrderList) {
         try {
-          // First, try to generate PDF if it doesn't exist
-          try {
-            await api.post(`/orders/${order.id}/generate-pdf`)
-          } catch (error) {
-            // PDF might already exist, continue
-            console.log(`PDF generation for order ${order.orderNumber} skipped or already exists`)
-          }
-
           // Download the PDF
           const pdfResponse = await api.get(`/orders/${order.id}/pdf`, {
             responseType: 'blob',

@@ -57,7 +57,7 @@ function adminRoutePlugin(): Plugin {
     name: 'admin-route-plugin',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url === '/admin' || req.url === '/admin/') {
+        if (req.method === 'GET' && req.headers.accept?.includes('text/html') && /^\/admin(?:[/?]|$)/.test(req.url ?? '')) {
           req.url = '/admin.html'
         }
         next()
@@ -145,40 +145,7 @@ export default defineConfig({
         navigateFallbackAllowlist: [/^\//], // Allow all SPA routes (denylist excludes /admin)
         navigateFallbackDenylist: [/^\/admin/],
         runtimeCaching: [
-          // Nu cachea date mutabile (users) - mereu fetch din rețea
-          {
-            urlPattern: /\/api\/admin\/users(\/|$|\?)/i,
-            handler: 'NetworkOnly',
-            options: {}
-          },
-          {
-            urlPattern: /^https:\/\/api\./i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 60 * 60 * 24 // 24 hours
-              },
-              cacheableResponse: {
-                statuses: [0, 200]
-              }
-            }
-          },
-          {
-            urlPattern: /\/api\/.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 60 * 60 * 24 // 24 hours
-              },
-              cacheableResponse: {
-                statuses: [0, 200]
-              }
-            }
-          }
+          { urlPattern: /\/(?:api|uploads|pdfs)\//, handler: 'NetworkOnly' },
         ]
       },
       devOptions: {
@@ -195,7 +162,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '/api': {
+      '^/(api|uploads)/': {
         target: process.env.VITE_API_URL || 'http://localhost:5000',
         changeOrigin: true,
       },

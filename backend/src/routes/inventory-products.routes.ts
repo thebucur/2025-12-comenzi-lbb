@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { authenticate } from '../middleware/auth.middleware'
+import { authenticateOrderEditor, requireOrderAdmin } from '../middleware/order-edit-session'
 import {
   getAllCategories,
   createCategory,
@@ -18,7 +18,7 @@ const router = Router()
 router.get('/categories/public', getAllCategories)
 
 // Protect all other routes with authentication (admin only in practice)
-router.use(authenticate)
+router.use(authenticateOrderEditor, requireOrderAdmin)
 
 // Category routes (authenticated - for admin)
 router.get('/categories', getAllCategories)

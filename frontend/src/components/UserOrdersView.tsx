@@ -1,3 +1,4 @@
+import { currentUsername } from '../services/session'
 import { useEffect, useState, useRef, Fragment } from 'react'
 import { useNavigate } from 'react-router-dom'
 import api from '../services/api'
@@ -66,7 +67,7 @@ function UserOrdersView() {
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedOrders, setSelectedOrders] = useState<Set<string>>(new Set())
-  const username = localStorage.getItem('authToken') || 'Utilizator'
+  const username = currentUsername() || 'Utilizator'
 
   useEffect(() => {
     fetchOrders()

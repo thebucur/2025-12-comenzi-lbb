@@ -1,12 +1,13 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useContext, useState, ReactNode } from 'react'
-import { Order, OrderCake } from '../types/order.types'
+import { createContext, useCallback, useContext, useState, ReactNode } from 'react'
+import { Order, OrderCake, OrderContextType } from '../types/order.types'
+import { newOrderId } from '../utils/photoUpload'
 import { orderStep2SortimentValid } from '../utils/cakeOrder'
 import { isCompletePhoneNumber } from '../utils/phone'
 
 export function makeEmptyCake(): OrderCake {
   return {
-    id: crypto.randomUUID(),
+    id: newOrderId(),
     cakeType: null,
     customCakeType: '',
     weight: null,
@@ -18,7 +19,7 @@ export function makeEmptyCake(): OrderCake {
 
 function freshOrder(): Order {
   return {
-    idempotencyKey: crypto.randomUUID(),
+    idempotencyKey: newOrderId(),
     deliveryMethod: null,
     location: null,
     address: '',
@@ -44,21 +45,17 @@ function freshOrder(): Order {
   }
 }
 
-interface OrderContextType {
-  order: Order
-  updateOrder: (updates: Partial<Order>) => void
-  resetOrder: () => void
-  validateStep: (step: number) => boolean
-}
-
 const OrderContext = createContext<OrderContextType | undefined>(undefined)
 
 export function OrderProvider({ children }: { children: ReactNode }) {
   const [order, setOrder] = useState<Order>(freshOrder)
 
-  const updateOrder = (updates: Partial<Order>) => {
-    setOrder((prev) => ({ ...prev, ...updates }))
-  }
+  const updateOrder = useCallback<OrderContextType['updateOrder']>((updates) => {
+    setOrder((prev) => {
+      const patch = typeof updates === 'function' ? updates(prev) : updates
+      return patch ? { ...prev, ...patch } : prev
+    })
+  }, [])
 
   const resetOrder = () => {
     setOrder(freshOrder())

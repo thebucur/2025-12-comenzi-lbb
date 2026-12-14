@@ -89,6 +89,7 @@ interface OrderData {
   location: string | null
   address: string | null
   staffName: string
+  updatedAt: string
   createdByUsername: string | null
   pickupDate: string
   pickupTime: string | null
@@ -169,7 +170,6 @@ function AdminOrderView() {
     setEditForm({
       clientName: order.clientName,
       phoneNumber: order.phoneNumber,
-      createdByUsername: order.createdByUsername ?? '',
       deliveryMethod: order.deliveryMethod,
       location: order.location ?? '',
       address: order.address ?? '',
@@ -228,7 +228,7 @@ function AdminOrderView() {
   const handleSaveEdit = async () => {
     if (!id || !order) return
     const phoneDigits = normalizePhoneDigits(String(editForm.phoneNumber ?? ''))
-    if (!isCompletePhoneNumber(phoneDigits)) {
+    if (phoneDigits && !isCompletePhoneNumber(phoneDigits)) {
       setPrintResult({
         type: 'error',
         message: getPhoneValidationError(phoneDigits) || 'Număr de telefon invalid',
@@ -248,6 +248,11 @@ function AdminOrderView() {
         }))
         .filter((c) => c.cakeType || c.weight || c.customWeight || c.shape || c.floors)
 
+      // This editor only displays the first cake. Never discard the rest on save.
+      if (order.cakes.length > 1 && !cakes.length) {
+        setPrintResult({ type: 'error', message: 'Completează primul tort înainte de a salva.' })
+        return
+      }
       const payload = {
         clientName: editForm.clientName,
         deliveryMethod: editForm.deliveryMethod,
@@ -256,11 +261,11 @@ function AdminOrderView() {
         phoneNumber: phoneDigits,
         pickupDate: editForm.pickupDate ? new Date(editForm.pickupDate as string).toISOString() : order.pickupDate,
         advance: editForm.advance != null ? Number(editForm.advance) : null,
-        createdByUsername: editForm.createdByUsername || null,
+        expectedUpdatedAt: order.updatedAt,
         location: editForm.location || null,
         address: editForm.address || null,
         pickupTime: editForm.pickupTime || null,
-        cakes,
+        cakes: [...cakes, ...order.cakes.slice(1)],
         otherProducts: editForm.otherProducts || null,
         coating: editForm.coating || null,
         decorType: editForm.decorType || null,
@@ -738,15 +743,6 @@ function AdminOrderView() {
                           {getPhoneValidationError(editForm.phoneNumber ?? '')}
                         </p>
                       )}
-                    </div>
-                    <div className="min-w-0">
-                      <label className="block text-sm font-medium text-secondary/80 mb-1">Locație preluare</label>
-                      <input
-                        type="text"
-                        value={editForm.createdByUsername ?? ''}
-                        onChange={(e) => setEditForm((f) => ({ ...f, createdByUsername: e.target.value }))}
-                        className="input-neumorphic w-full text-secondary min-w-0"
-                      />
                     </div>
                     <div className="min-w-0">
                       <label className="block text-sm font-medium text-secondary/80 mb-1">Livrare *</label>

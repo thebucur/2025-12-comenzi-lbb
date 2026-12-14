@@ -3,6 +3,8 @@ import { useState, useEffect } from 'react'
 import { useOrder } from '../../context/OrderContext'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
+import { getAbsoluteImageUrl as getAbsoluteUrl } from '../../utils/imageUrl'
+import { useDraftPhotos } from '../../hooks/useDraftPhotos'
 import { resolveColorValue } from '../../constants/colors'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
@@ -31,8 +33,9 @@ function Screen4Finalizare() {
   const navigate = useNavigate()
   const [, setSearchParams] = useSearchParams()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  useDraftPhotos(isSubmitting)
   const [nextOrderNumber, setNextOrderNumber] = useState<number | null>(null)
-  const [pdfSettings, setPdfSettings] = useState({ recipientEmail: '', sendEmail: true, downloadPdf: false })
+  const [pdfSettings, setPdfSettings] = useState({ sendEmail: true, downloadPdf: false })
   const [modal, setModal] = useState<ModalState>({ visible: false, type: 'success', title: '', messages: [] })
 
   const showModal = (type: ModalState['type'], title: string, messages: string[], onClose?: () => void) => {
@@ -63,7 +66,7 @@ function Screen4Finalizare() {
         const settings = response.data?.pdfSettings?.settings
         if (settings && typeof settings === 'object') {
           setPdfSettings({
-            recipientEmail: settings.recipientEmail || '',
+
             sendEmail: settings.sendEmail !== false,
             downloadPdf: settings.downloadPdf === true,
           })
@@ -82,34 +85,6 @@ function Screen4Finalizare() {
     setSearchParams(params)
   }
 
-  // Helper function to convert relative URL to absolute (same as PhotoUpload)
-  const getAbsoluteUrl = (relativeUrl: string): string => {
-    if (relativeUrl.startsWith('http://') || relativeUrl.startsWith('https://')) {
-      return relativeUrl
-    }
-    
-    let backendURL: string
-    if (import.meta.env.DEV) {
-      const currentHostname = window.location.hostname
-      if (currentHostname && currentHostname !== 'localhost' && currentHostname !== '127.0.0.1') {
-        backendURL = `http://${currentHostname}:5000`
-      } else {
-        const localIP = localStorage.getItem('localNetworkIP')
-        if (localIP) {
-          backendURL = `http://${localIP}:5000`
-        } else {
-          const envURL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-          backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-        }
-      }
-    } else {
-      const envURL = import.meta.env.VITE_API_URL || window.location.origin
-      backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-    }
-    
-    const url = relativeUrl.startsWith('/') ? relativeUrl : `/${relativeUrl}`
-    return `${backendURL}${url}`
-  }
 
   const handleSubmit = async () => {
     setIsSubmitting(true)
@@ -150,9 +125,6 @@ function Screen4Finalizare() {
         return
       }
 
-      // Get upload session ID if photos were uploaded
-      const uploadSessionId = localStorage.getItem('currentUploadSession')
-      
       // Ensure pickupDate is in ISO format
       let pickupDate = order.pickupDate
       if (pickupDate) {
@@ -163,9 +135,7 @@ function Screen4Finalizare() {
         }
       }
       
-      // Get username from localStorage (user who is logged in)
-      const createdByUsername = localStorage.getItem('authToken') || null
-      
+
       // Only send fully-valid cakes (started but invalid cakes are blocked by validation above)
       const validCakes = order.cakes.filter(isCakeValid).map((c, idx) => ({
         position: idx + 1,
@@ -197,37 +167,19 @@ function Screen4Finalizare() {
         decorDetails: validCakes.length > 0 ? order.decorDetails || null : null,
         observations: validCakes.length > 0 ? order.observations || null : null,
         hasPastry: Boolean(order.hasPastry),
-        uploadSessionId: uploadSessionId || null,
-        createdByUsername: createdByUsername,
+        uploadSessionId: order.uploadSessionId ?? null,
       }
-      
-      console.log('Submitting order data:', JSON.stringify(orderData, null, 2))
       
       const response = await api.post('/orders', orderData)
       const orderNumber = response.data.orderNumber
       
-      // Extract photos from response and convert to absolute URLs
-      const photos = response.data.photos || []
-      const photoUrls = photos.map((photo: { url: string }) => getAbsoluteUrl(photo.url))
-      
-      console.log('Order created with photos:', {
-        orderNumber,
-        photoCount: photoUrls.length,
-        photoUrls,
-      })
-      
-      // Update order with photos before showing summary
-      updateOrder({ 
-        orderNumber,
-        photos: photoUrls,
-      })
+      updateOrder({ orderNumber })
       
       // Generate PDF și trimitere email (conform setărilor)
       const pdfRes = await api.post(
         `/orders/${response.data.id}/generate-pdf`,
         {
           sendEmail: pdfSettings.sendEmail,
-          recipientEmail: pdfSettings.recipientEmail || undefined,
         }
       )
       const pdfData = pdfRes.data as { emailSent?: boolean; emailError?: string }
@@ -247,11 +199,6 @@ function Screen4Finalizare() {
         } catch (dlErr) {
           console.error('Eroare la descărcarea PDF:', dlErr)
         }
-      }
-      
-      // Clear upload session
-      if (uploadSessionId) {
-        localStorage.removeItem('currentUploadSession')
       }
       
       const parts: string[] = [`Comanda #${orderNumber} a fost trimisă cu succes!`]
@@ -478,7 +425,6 @@ function Screen4Finalizare() {
                     alt={`Poza ${index + 1}`}
                     className="w-full h-24 object-cover"
                     onError={(e) => {
-                      console.error('Error loading image:', photo, 'Full URL:', getAbsoluteUrl(photo))
                       const target = e.target as HTMLImageElement
                       target.style.border = '2px solid red'
                       target.alt = `Eroare la încărcarea pozei ${index + 1}`
@@ -520,7 +466,6 @@ function Screen4Finalizare() {
                       alt={`Poza alte produse ${index + 1}`}
                       className="w-full h-24 object-cover"
                       onError={(e) => {
-                        console.error('Error loading image:', photo, 'Full URL:', getAbsoluteUrl(photo))
                         const target = e.target as HTMLImageElement
                         target.style.border = '2px solid red'
                         target.alt = `Eroare la încărcarea pozei ${index + 1}`

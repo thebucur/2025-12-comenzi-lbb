@@ -1,3 +1,4 @@
+import { clearSession, sessionToken } from './session'
 import axios from 'axios'
 
 // Normalize baseURL to always end with /api
@@ -55,23 +56,8 @@ const api = axios.create({
 // Add request interceptor to include auth token and handle FormData correctly
 api.interceptors.request.use(
   (config) => {
-    // Check if this is an admin endpoint
-    // - /admin/* : admin panel routes
-    // - /inventory-products/* (except /categories/public): admin product management
-    // - /inventory/* when on admin page: InventoryView, PDF generation
-    const isAdminPage = typeof window !== 'undefined' && window.location.pathname.includes('/admin')
-    const isAdminEndpoint =
-      config.url?.startsWith('/admin') ||
-      (config.url?.startsWith('/inventory-products') && !config.url?.includes('/categories/public')) ||
-      (isAdminPage && config.url?.startsWith('/inventory'))
-    
-    // Get appropriate auth token from localStorage
-    // For admin endpoints, use adminAuthToken; otherwise use regular authToken
-    const authToken = isAdminEndpoint 
-      ? localStorage.getItem('adminAuthToken')
-      : localStorage.getItem('authToken')
-    
-    if (authToken) {
+    const authToken = sessionToken(window.location.pathname.startsWith('/admin'))
+    if (authToken && !config.headers.has('Authorization')) {
       config.headers.Authorization = `Bearer ${authToken}`
     }
     
@@ -90,6 +76,13 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    if (error.response?.status === 401 && error.config?.url !== '/auth/login') {
+      const header = error.config?.headers?.Authorization
+      for (const admin of [true, false]) {
+        const token = sessionToken(admin)
+        if (token && header === `Bearer ${token}`) clearSession(admin)
+      }
+    }
     if (error.response) {
       // Server responded with error status
       console.error('API Error:', {
@@ -111,6 +104,42 @@ api.interceptors.response.use(
     return Promise.reject(error)
   }
 )
+
+export function storeSession(admin: boolean, token: string) {
+  localStorage.setItem(admin ? 'adminOrderEditToken' : 'orderEditToken', token)
+}
+
+export function orderEditAuthorization(asAdmin = false) {
+  const token = sessionToken(asAdmin)
+  return { headers: { Authorization: `Bearer ${token ?? ''}` } }
+}
+
+export async function downloadOrderPdf(id: string, orderNumber: string, ownOrder = false) {
+  const { data } = await api.get(`/orders/${id}/${ownOrder ? 'print' : 'pdf'}`, {
+    responseType: 'blob',
+    ...(ownOrder ? orderEditAuthorization() : {}),
+  })
+  const url = URL.createObjectURL(data)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `comanda-${orderNumber}.pdf`
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+export async function logout(admin = false) {
+  const token = sessionToken(admin)
+  try {
+    if (token) await api.post('/auth/logout', {}, orderEditAuthorization(admin))
+  } catch (error) {
+    if (!axios.isAxiosError(error) || error.response?.status !== 401) {
+      window.alert('Deconectarea pe server nu a reușit. Verifică rețeaua și încearcă din nou.')
+      return false
+    }
+  }
+  if (sessionToken(admin) === token) clearSession(admin)
+  return true
+}
 
 export default api
 

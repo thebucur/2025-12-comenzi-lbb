@@ -1,9 +1,13 @@
-import { useState, useRef, useEffect, type ChangeEvent } from 'react'
+import { useState, useRef, type ChangeEvent } from 'react'
 import { useOrder } from '../../context/OrderContext'
 import { Coating } from '../../types/order.types'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { ColorOption, normalizeColorOptions, resolveColorValue } from '../../constants/colors'
-import { getLocalNetworkUrl, getLocalNetworkIP } from '../../utils/network'
+import { getLocalNetworkIP } from '../../utils/network'
+import { createPhotoQr } from '../../services/photoUpload'
+import { useDraftPhotos } from '../../hooks/useDraftPhotos'
+import { photoPath } from '../../utils/photoUpload'
+import { getAbsoluteImageUrl as getAbsoluteUrl } from '../../utils/imageUrl'
 import api from '../../services/api'
 import axios from 'axios'
 
@@ -28,248 +32,24 @@ function Screen3Decor() {
   const [isGeneratingQR, setIsGeneratingQR] = useState(false)
   const recognitionRef = useRef<SpeechRecognition | null>(null)
   const currentTextareaRef = useRef<'decorDetails' | 'observations' | null>(null)
-  const photoPollIntervalRef = useRef<NodeJS.Timeout | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const foaieDeZaharInputRef = useRef<HTMLInputElement | null>(null)
-  // Track deleted photos to prevent polling from re-adding them
-  const deletedPhotosRef = useRef<Set<string>>(new Set())
-  // Track deleted foaie de zahar to prevent polling from re-adding it
-  const deletedFoaieDeZaharRef = useRef<Set<string>>(new Set())
+  const [qrType, setQrType] = useState<'photos' | 'foaieDeZahar'>('photos')
+  const { ensureSession: ensureUploadSession, sessionId, revision } = useDraftPhotos()
 
-  // Helper function to convert relative URL to absolute
-  const getAbsoluteUrl = (relativeUrl: string): string => {
-    if (relativeUrl.startsWith('http://') || relativeUrl.startsWith('https://')) {
-      return relativeUrl
-    }
-    
-    let backendURL: string
-    if (import.meta.env.DEV) {
-      const currentHostname = window.location.hostname
-      if (currentHostname && currentHostname !== 'localhost' && currentHostname !== '127.0.0.1') {
-        backendURL = `http://${currentHostname}:5000`
-      } else {
-        const localIP = getLocalNetworkIP()
-        if (localIP) {
-          backendURL = `http://${localIP}:5000`
-        } else {
-          const envURL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
-          backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-        }
-      }
-    } else {
-      const envURL = import.meta.env.VITE_API_URL || window.location.origin
-      backendURL = envURL.replace(/\/api$/, '').replace(/\/$/, '')
-    }
-    
-    const url = relativeUrl.startsWith('/') ? relativeUrl : `/${relativeUrl}`
-    return `${backendURL}${url}`
-  }
-
-  // Helper function to normalize URLs for comparison (extract just the path part)
-  const normalizeUrlForComparison = (url: string): string => {
+  const removePhoto = async (value: string | null, sugar = false) => {
+    if (!value || !sessionId) return
+    const url = photoPath(value)
     try {
-      // Extract the path part after /uploads/ to compare consistently
-      const urlObj = new URL(url, window.location.origin)
-      return urlObj.pathname
+      await api.delete(`/upload/${sessionId}/photo`, { data: { url } })
+      revision.current++
+      updateOrder(current => sugar ? { foaieDeZaharPhoto: null } : {
+        photos: current.photos.filter(photo => photoPath(photo) !== url),
+      })
     } catch {
-      // Fallback: extract filename from URL
-      const match = url.match(/\/uploads\/([^/?]+)/)
-      return match ? match[1] : url
+      alert('Poza nu a putut fi eliminată. Încearcă din nou.')
     }
   }
-
-  // Poll for photos and foaie de zahar by session ID
-  const startPhotoPolling = (sessionId: string) => {
-    // Clear any existing interval
-    if (photoPollIntervalRef.current) {
-      clearInterval(photoPollIntervalRef.current)
-    }
-
-    // Poll every 2 seconds for new photos and foaie de zahar
-    photoPollIntervalRef.current = setInterval(async () => {
-      try {
-        const response = await api.get(`/upload/${sessionId}/photos`)
-        const photos = response.data.photos || []
-        const foaieDeZahar = response.data.foaieDeZahar || null
-        
-        // Handle regular photos
-        if (photos.length > 0) {
-          // Convert relative URLs to absolute URLs
-          const absolutePhotoUrls = photos.map((photo: { url: string }) => getAbsoluteUrl(photo.url))
-          
-          // Normalize deleted photos set for comparison
-          const deletedPhotoPaths = new Set(
-            Array.from(deletedPhotosRef.current).map(normalizeUrlForComparison)
-          )
-          
-          // Filter out deleted photos by comparing normalized paths
-          const filteredPhotoUrls = absolutePhotoUrls.filter((url: string) => {
-            const normalizedPath = normalizeUrlForComparison(url)
-            return !deletedPhotoPaths.has(normalizedPath)
-          })
-          
-          // Update order with new photos (merge with existing, but respect deleted photos)
-          const existingPhotos = order.photos || []
-          
-          // Normalize existing photos for comparison
-          const existingPhotoPaths = new Set(existingPhotos.map(normalizeUrlForComparison))
-          
-          // Find truly new photos (not in existing and not deleted)
-          const newPhotos = filteredPhotoUrls.filter((url: string) => {
-            const normalizedPath = normalizeUrlForComparison(url)
-            return !existingPhotoPaths.has(normalizedPath)
-          })
-          
-          if (newPhotos.length > 0) {
-            console.log(`📸 Found ${newPhotos.length} new photos for session ${sessionId}`)
-            updateOrder({
-              photos: [...existingPhotos, ...newPhotos]
-            })
-          } else {
-            // Sync with backend - remove photos that were deleted locally or no longer exist in backend
-            const filteredPhotoPaths = new Set(filteredPhotoUrls.map(normalizeUrlForComparison))
-            const photosToKeep = existingPhotos.filter((url: string) => {
-              const normalizedPath = normalizeUrlForComparison(url)
-              // Keep photo if it exists in backend AND is not deleted
-              return filteredPhotoPaths.has(normalizedPath) && !deletedPhotoPaths.has(normalizedPath)
-            })
-            if (photosToKeep.length !== existingPhotos.length) {
-              console.log(`🔄 Syncing photos: removed ${existingPhotos.length - photosToKeep.length} deleted photos`)
-              updateOrder({ photos: photosToKeep })
-            }
-          }
-        }
-        
-        // Handle foaie de zahar
-        if (foaieDeZahar && foaieDeZahar.url) {
-          const absoluteFoaieDeZaharUrl = getAbsoluteUrl(foaieDeZahar.url)
-          const normalizedFoaieDeZaharPath = normalizeUrlForComparison(absoluteFoaieDeZaharUrl)
-          
-          // Check if this foaie de zahar was deleted
-          const normalizedDeletedPaths = new Set(
-            Array.from(deletedFoaieDeZaharRef.current).map(normalizeUrlForComparison)
-          )
-          
-          const isDeleted = normalizedDeletedPaths.has(normalizedFoaieDeZaharPath)
-          
-          console.log(`📄 Polling found foaie de zahar for session ${sessionId}:`, {
-            relativeUrl: foaieDeZahar.url,
-            absoluteUrl: absoluteFoaieDeZaharUrl,
-            normalizedPath: normalizedFoaieDeZaharPath,
-            currentFoaieDeZahar: order.foaieDeZaharPhoto,
-            isDifferent: order.foaieDeZaharPhoto !== absoluteFoaieDeZaharUrl,
-            isDeleted,
-          })
-          
-          // Only update if it's different from current AND not deleted
-          if (!isDeleted && order.foaieDeZaharPhoto !== absoluteFoaieDeZaharUrl) {
-            console.log(`📄 Updating foaie de zahar in order context`)
-            updateOrder({
-              foaieDeZaharPhoto: absoluteFoaieDeZaharUrl
-            })
-          } else if (isDeleted && order.foaieDeZaharPhoto) {
-            // If it was deleted but still in state, remove it
-            console.log(`📄 Removing deleted foaie de zahar from state`)
-            updateOrder({
-              foaieDeZaharPhoto: null
-            })
-          }
-        } else {
-          // If backend has no foaie de zahar but we have one in state, check if it was deleted
-          // If not deleted, keep it (might be a temporary backend issue)
-          if (order.foaieDeZaharPhoto) {
-            const normalizedCurrentPath = normalizeUrlForComparison(order.foaieDeZaharPhoto)
-            const normalizedDeletedPaths = new Set(
-              Array.from(deletedFoaieDeZaharRef.current).map(normalizeUrlForComparison)
-            )
-            if (normalizedDeletedPaths.has(normalizedCurrentPath)) {
-              // It was deleted, remove it from state
-              console.log(`📄 Removing deleted foaie de zahar (not in backend)`)
-              updateOrder({
-                foaieDeZaharPhoto: null
-              })
-            }
-          }
-          
-          // Debug: log when foaie de zahar is not found
-          console.log(`📄 No foaie de zahar found in polling response for session ${sessionId}`, {
-            responseData: response.data,
-            foaieDeZahar: response.data?.foaieDeZahar,
-          })
-        }
-      } catch (error) {
-        // Silently fail - session might not exist yet or no photos uploaded
-        console.debug('No photos found or error fetching:', error)
-      }
-    }, 2000)
-  }
-
-  // Start polling automatically if sessionId exists in localStorage
-  useEffect(() => {
-    const checkAndStartPolling = () => {
-      const existingSessionId = localStorage.getItem('currentUploadSession')
-      if (existingSessionId) {
-        console.log(`Starting/restarting polling for session: ${existingSessionId}`)
-        startPhotoPolling(existingSessionId)
-      } else {
-        // Stop polling if session ID was removed
-        if (photoPollIntervalRef.current) {
-          clearInterval(photoPollIntervalRef.current)
-          photoPollIntervalRef.current = null
-          console.log('Stopped photo polling - session ID cleared')
-        }
-      }
-    }
-    
-    // Start polling on mount if session exists
-    checkAndStartPolling()
-    
-    // Listen for storage changes (when PhotoUpload syncs sessionId in another tab)
-    const handleStorageChange = () => {
-      checkAndStartPolling()
-    }
-    
-    // Listen for custom event (when PhotoUpload syncs sessionId in same tab)
-    const handleUploadSessionChanged = (event: CustomEvent) => {
-      console.log(`Upload session changed event received: ${event.detail.sessionId}`)
-      checkAndStartPolling()
-    }
-    
-    // Listen for session cleared event (when order is reset)
-    const handleUploadSessionCleared = () => {
-      console.log('Upload session cleared event received - stopping polling')
-      if (photoPollIntervalRef.current) {
-        clearInterval(photoPollIntervalRef.current)
-        photoPollIntervalRef.current = null
-      }
-      // Clear deleted photos refs
-      deletedPhotosRef.current.clear()
-      deletedFoaieDeZaharRef.current.clear()
-    }
-    
-    window.addEventListener('storage', handleStorageChange)
-    window.addEventListener('uploadSessionChanged', handleUploadSessionChanged as EventListener)
-    window.addEventListener('uploadSessionCleared', handleUploadSessionCleared)
-    
-    return () => {
-      window.removeEventListener('storage', handleStorageChange)
-      window.removeEventListener('uploadSessionChanged', handleUploadSessionChanged as EventListener)
-      window.removeEventListener('uploadSessionCleared', handleUploadSessionCleared)
-      // Cleanup polling on unmount
-      if (photoPollIntervalRef.current) {
-        clearInterval(photoPollIntervalRef.current)
-      }
-    }
-  }, []) // Run once on mount
-
-  // Cleanup polling on unmount
-  useEffect(() => {
-    return () => {
-      if (photoPollIntervalRef.current) {
-        clearInterval(photoPollIntervalRef.current)
-      }
-    }
-  }, [])
 
   // Use config values or fallback to defaults
   const coatings = (config?.decor?.coatings as Coating[]) || defaultCoatings
@@ -303,86 +83,11 @@ function Screen3Decor() {
   const generateQRCode = async (type: 'photos' | 'foaieDeZahar' = 'photos') => {
     setIsGeneratingQR(true)
     try {
-      // Use the same session ID for both photos and foaie de zahar
-      // This ensures all uploads are linked to the same session
-      let sessionId = localStorage.getItem('currentUploadSession')
-      
-      if (!sessionId) {
-        // Generate a new session ID if none exists
-        sessionId = `session-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-        localStorage.setItem('currentUploadSession', sessionId)
-        console.log(`Created new upload session: ${sessionId}`)
-      } else {
-        console.log(`Using existing upload session: ${sessionId}`)
-      }
-      
-      // Use local network URL instead of localhost for mobile access
-      let baseUrl = getLocalNetworkUrl();
-      
-      // Ensure baseUrl is a complete, valid URL
-      if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-        // If baseUrl doesn't start with http/https, use window.location.origin
-        baseUrl = window.location.origin
-      }
-      
-      // Remove trailing slash if present
-      baseUrl = baseUrl.replace(/\/$/, '')
-      
-      // Use query parameter to indicate upload type (frontend route is /upload/:sessionId)
-      const uploadUrl = type === 'foaieDeZahar' 
-        ? `${baseUrl}/upload/${sessionId}?type=foaie-de-zahar`
-        : `${baseUrl}/upload/${sessionId}`;
-      
-      console.log(`Generating QR code for ${type}:`, {
-        sessionId,
-        uploadUrl,
-        baseUrl,
-        isValidUrl: uploadUrl.startsWith('http://') || uploadUrl.startsWith('https://'),
-      })
-      
-      // Validate URL before generating QR code
-      try {
-        new URL(uploadUrl) // This will throw if URL is invalid
-      } catch (error) {
-        console.error('Invalid URL generated for QR code:', uploadUrl, error)
-        alert('Eroare: URL invalid pentru QR code. Verifică configurația.')
-        setIsGeneratingQR(false)
-        return
-      }
-      
-      // Check if we need to warn about localhost
-      const localIP = getLocalNetworkIP();
-      if (!localIP && import.meta.env.DEV) {
-        console.warn('⚠️ Mobile QR scanning may not work!');
-        console.warn('To enable mobile access, set your local IP address:');
-        console.warn('In browser console, run: localStorage.setItem("localNetworkIP", "YOUR_IP_HERE")');
-        console.warn('Example: localStorage.setItem("localNetworkIP", "192.168.1.100")');
-        console.warn('Find your IP: Windows: ipconfig | findstr IPv4');
-      }
-      
-      // Generate QR code with error correction level for better scanning (dynamic import avoids CJS/ESM issues)
-      const { toDataURL } = await import('qrcode')
-      const dataUrl = await toDataURL(uploadUrl, {
-        errorCorrectionLevel: 'M',
-        margin: 1,
-        width: 300,
-        color: {
-          dark: '#000000',
-          light: '#FFFFFF',
-        },
-      });
-      
-      console.log(`QR code generated successfully for URL: ${uploadUrl}`)
-      console.log(`QR code data URL length: ${dataUrl.length} characters`)
-      
-      setQrCodeDataUrl(dataUrl);
+      const url = await createPhotoQr(ensureUploadSession(), type === 'foaieDeZahar' ? 'sugar' : 'model')
+      setQrType(type)
+      setQrCodeDataUrl(url)
       setShowQRCode(true)
-      setUploadModalType(null) // Close the upload type modal
-      
-      // Start polling for new photos and foaie de zahar
-      // Make sure polling is started with the correct session ID
-      console.log(`Starting photo polling for session: ${sessionId}`)
-      startPhotoPolling(sessionId)
+      setUploadModalType(null)
     } catch (error) {
       console.error('Error generating QR code:', error)
       const msg = error instanceof Error ? error.message : String(error)
@@ -392,15 +97,6 @@ function Screen3Decor() {
     }
   }
 
-  const ensureUploadSession = () => {
-    let sessionId = localStorage.getItem('currentUploadSession')
-    if (!sessionId) {
-      sessionId = `session-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`
-      localStorage.setItem('currentUploadSession', sessionId)
-      startPhotoPolling(sessionId)
-    }
-    return sessionId
-  }
 
   const handleLocalUploadClick = () => {
     ensureUploadSession()
@@ -425,17 +121,16 @@ function Screen3Decor() {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
 
-      const responsePhotos: Array<{ url: string }> = response.data?.photos || []
-      const urlsFromResponse = responsePhotos.length > 0
-        ? responsePhotos.map((p) => getAbsoluteUrl(p.url))
-        : response.data?.url
-          ? [getAbsoluteUrl(response.data.url)]
-          : []
-
-      const unique = urlsFromResponse.filter((url) => !order.photos.includes(url))
-      if (unique.length > 0) {
-        updateOrder({ photos: [...order.photos, ...unique] })
-      }
+      const photos: { url: string }[] = response.data.photos
+      revision.current++
+      updateOrder(current => {
+        if (current.uploadSessionId !== sessionId) return
+        const merged = [...current.photos, ...photos.map(photo => photo.url)]
+        return { photos: [...new Map(merged.map(url => [photoPath(url), url])).values()] }
+      })
+    } catch (error) {
+      const message = axios.isAxiosError(error) && error.response?.data?.error
+      alert(message || 'Pozele nu au putut fi încărcate.')
     } finally {
       setIsLocalUploading(false)
       event.target.value = ''
@@ -472,8 +167,8 @@ function Screen3Decor() {
       })
 
       if (response.data?.url) {
-        const absoluteUrl = getAbsoluteUrl(response.data.url)
-        updateOrder({ foaieDeZaharPhoto: absoluteUrl })
+        revision.current++
+        updateOrder(current => current.uploadSessionId === sessionId ? { foaieDeZaharPhoto: response.data.url } : undefined)
         alert('Foaia de zahar a fost încărcată cu succes!')
       } else {
         alert('Eroare: Nu s-a primit URL pentru fotografie')
@@ -794,23 +489,13 @@ function Screen3Decor() {
             <p className="text-sm font-bold text-secondary mb-2">✅ Foaie de zahar încărcată</p>
             <div className="relative inline-block">
               <img
-                src={order.foaieDeZaharPhoto}
+                src={getAbsoluteUrl(order.foaieDeZaharPhoto)}
                 alt="Foaie de zahar"
                 className="w-32 h-32 object-cover rounded-lg border-2 border-yellow-500/50"
               />
               <button
-                onClick={() => {
-                  const foaieDeZaharToDelete = order.foaieDeZaharPhoto
-                  // Mark foaie de zahar as deleted to prevent polling from re-adding it
-                  if (foaieDeZaharToDelete) {
-                    deletedFoaieDeZaharRef.current.add(foaieDeZaharToDelete)
-                    console.log(`🗑️ Deleted foaie de zahar: ${foaieDeZaharToDelete}`, {
-                      normalized: normalizeUrlForComparison(foaieDeZaharToDelete),
-                      deletedSetSize: deletedFoaieDeZaharRef.current.size
-                    })
-                  }
-                  updateOrder({ foaieDeZaharPhoto: null })
-                }}
+                aria-label="Elimină foaia de zahăr"
+                onClick={() => void removePhoto(order.foaieDeZaharPhoto, true)}
                 className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-8 h-8 flex items-center justify-center font-bold shadow-lg hover:scale-110 transition-all"
               >
                 ✕
@@ -824,7 +509,7 @@ function Screen3Decor() {
             <div className="glass-card max-w-lg w-full p-8 animate-float">
               <h3 className="text-2xl font-bold text-gradient mb-6 text-center">📱 Scanați codul QR</h3>
               <p className="text-center text-secondary/70 mb-6">
-                Folosiți camera telefonului pentru a scana codul și a încărca imaginea
+                Scanați cu telefonul. Codul este valabil 15 minute, până la salvarea sau anularea comenzii.
               </p>
               
               {!getLocalNetworkIP() && import.meta.env.DEV && (
@@ -847,7 +532,7 @@ function Screen3Decor() {
                             localStorage.setItem('localNetworkIP', localIP)
                             setShowIPInput(false)
                             // Regenerate QR code with new IP
-                            generateQRCode('photos')
+                            generateQRCode(qrType)
                           }
                         }}
                         className="px-4 py-2 bg-neon-pink rounded-lg font-semibold hover:bg-neon-pink/90"
@@ -872,6 +557,8 @@ function Screen3Decor() {
               <div className="flex justify-center mb-6 bg-white p-6 rounded-3xl shadow-neumorphic">
                 <img src={qrCodeDataUrl} alt="QR Code" className="w-72 h-72" />
               </div>
+              <button type="button" className="w-full mb-4 text-secondary underline" disabled={isGeneratingQR}
+                onClick={() => void generateQRCode(qrType)}>Generează alt cod</button>
               <button
                 onClick={() => setShowQRCode(false)}
                 className="btn-neumorphic w-full py-4 rounded-2xl font-bold text-secondary hover:scale-102 transition-all"
@@ -894,7 +581,6 @@ function Screen3Decor() {
                       alt={`Poza ${index + 1}`}
                       className="w-full h-40 object-cover"
                       onError={(e) => {
-                        console.error('Error loading image:', photo, 'Full URL:', getAbsoluteUrl(photo))
                         const target = e.target as HTMLImageElement
                         target.style.border = '2px solid red'
                         target.alt = `Eroare la încărcarea pozei ${index + 1}`
@@ -902,20 +588,8 @@ function Screen3Decor() {
                     />
                   </div>
                   <button
-                    onClick={() => {
-                      const photoToDelete = order.photos[index]
-                      // Mark photo as deleted to prevent polling from re-adding it
-                      if (photoToDelete) {
-                        // Store both the original URL and normalized path for reliable comparison
-                        deletedPhotosRef.current.add(photoToDelete)
-                        console.log(`🗑️ Deleted photo: ${photoToDelete}`, {
-                          normalized: normalizeUrlForComparison(photoToDelete),
-                          deletedSetSize: deletedPhotosRef.current.size
-                        })
-                      }
-                      const newPhotos = order.photos.filter((_, i) => i !== index)
-                      updateOrder({ photos: newPhotos })
-                    }}
+                    aria-label={`Elimină poza ${index + 1}`}
+                    onClick={() => void removePhoto(photo)}
                     className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-10 h-10 flex items-center justify-center font-bold shadow-lg hover:scale-110 transition-all duration-300 opacity-0 group-hover:opacity-100"
                   >
                     ✕

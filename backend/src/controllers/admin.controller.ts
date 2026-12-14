@@ -1,8 +1,14 @@
 import { Request, Response } from 'express'
+import { Prisma } from '@prisma/client'
 import prisma from '../lib/prisma'
-import { normalizePhoneDigits, isValidTenDigitPhone } from '../utils/phone'
+import { InvalidCakeDetails, normalizeCakeDetails } from '../utils/cakeDetails'
+import { normalizeOrderCakes, normalizeOrderFields, requireOrderContent, validateCakeDates } from '../utils/orderValidation'
+import { applyOrderPhotoEdits, readPhotoRemovals, stageOrderPhotos, type StagedOrderPhoto } from '../services/edit-order-photos'
+import { InvalidOrderPhoto, removeUnreferencedPhotos } from '../services/order-photo-storage'
+import { unlink } from 'node:fs/promises'
+import path from 'node:path'
 
-console.log('Admin controller loaded, prisma:', prisma ? 'initialized' : 'UNDEFINED')
+import bcrypt from 'bcrypt'
 
 export const getOrderDetails = async (req: Request, res: Response) => {
   try {
@@ -32,127 +38,96 @@ export const getOrderDetails = async (req: Request, res: Response) => {
   }
 }
 
-export const updateOrder = async (req: Request, res: Response) => {
+export const updateOrder = (req: Request, res: Response) => saveOrder(req, res, false)
+export const updateOwnOrder = (req: Request, res: Response) => saveOrder(req, res, true)
+
+async function saveOrder(req: Request, res: Response, ownerOnly: boolean) {
+  const stagedPhotos: StagedOrderPhoto[] = []
+  let committed = false
   try {
     const { id } = req.params
-    const body = req.body as Record<string, unknown>
+    let body = req.body as Record<string, unknown>
+    if (req.is('multipart/form-data')) {
+      try {
+        body = JSON.parse(typeof body.changes === 'string' ? body.changes : '')
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid changes')
+      } catch {
+        return res.status(400).json({ error: 'Datele comenzii sunt invalide.' })
+      }
+    }
 
-    const order = await prisma.order.findUnique({ where: { id } })
+    const order = await prisma.order.findUnique({
+      where: { id },
+      include: { cakes: { orderBy: { position: 'asc' } }, photos: { select: { id: true, cakeKey: true, isOtherProducts: true } } },
+    })
     if (!order) {
       return res.status(404).json({ error: 'Order not found' })
     }
-
-    const pickupDate = body.pickupDate != null ? new Date(body.pickupDate as string) : undefined
-    if (pickupDate !== undefined && isNaN(pickupDate.getTime())) {
-      return res.status(400).json({ error: 'Invalid pickupDate' })
+    if (ownerOnly && (!req.user || order.createdById !== req.user.id)) {
+      return res.status(403).json({ error: 'Poți edita doar comenzile tale.' })
     }
-
-    const updateData: Record<string, unknown> = {}
-    const allowed = [
-      'deliveryMethod', 'location', 'address', 'staffName', 'clientName', 'phoneNumber',
-      'pickupDate', 'pickupTime', 'tomorrowVerification', 'advance',
-      'otherProducts',
-      'coating', 'colors', 'decorType', 'decorDetails', 'observations', 'createdByUsername',
-      'hasPastry',
-    ] as const
-    for (const key of allowed) {
-      if (body[key] === undefined) continue
-      if (key === 'pickupDate' && pickupDate !== undefined) {
-        updateData[key] = pickupDate
-        continue
-      }
-      if (key === 'advance') {
-        updateData[key] = body[key] === null || body[key] === '' ? null : parseFloat(String(body[key]))
-        continue
-      }
-      if (key === 'tomorrowVerification' || key === 'hasPastry') {
-        updateData[key] = Boolean(body[key])
-        continue
-      }
-      if (key === 'colors') {
-        updateData[key] = Array.isArray(body[key]) ? (body[key] as unknown[]).map((c) => String(c)) : []
-        continue
-      }
-      if (key === 'phoneNumber') {
-        const digits = normalizePhoneDigits(String(body[key] ?? ''))
-        if (digits && !isValidTenDigitPhone(digits)) {
-          return res.status(400).json({
-            error: 'Invalid phoneNumber',
-            message: 'Numărul de telefon trebuie să înceapă cu 07 și să aibă 10 cifre.',
-          })
-        }
-        updateData[key] = digits
-        continue
-      }
-      updateData[key] = body[key] === null || body[key] === '' ? null : String(body[key])
+    const conflict = () => res.status(409).json({ error: 'Comanda a fost modificată între timp. Reîncarcă pagina înainte de a salva.' })
+    if (!body || typeof body.expectedUpdatedAt !== 'string' || !body.expectedUpdatedAt) {
+      return res.status(400).json({ error: 'Lipsește versiunea comenzii. Reîncarcă pagina înainte de a salva.' })
     }
+    if (body.expectedUpdatedAt !== order.updatedAt.toISOString()) return conflict()
 
-    // Replace cakes if the payload includes the `cakes` field
-    const incomingCakes = body.cakes
-    const shouldReplaceCakes = Array.isArray(incomingCakes)
-    type CakeRow = {
-      position: number
-      cakeType: string | null
-      weight: string | null
-      customWeight: string | null
-      shape: string | null
-      floors: string | null
-    }
-    let cakeRows: CakeRow[] = []
-    if (shouldReplaceCakes) {
-      cakeRows = (incomingCakes as unknown[])
-        .map((c, idx): CakeRow | null => {
-          if (!c || typeof c !== 'object') return null
-          const v = c as Record<string, unknown>
-          const norm = (x: unknown) =>
-            x != null && String(x).trim() !== '' ? String(x) : null
-          const cakeType = norm(v.cakeType)
-          const weight = norm(v.weight)
-          const customWeight = norm(v.customWeight)
-          const shape = norm(v.shape)
-          const floors = norm(v.floors)
-          if (!cakeType && !weight && !customWeight && !shape && !floors) return null
-          return {
-            position: typeof v.position === 'number' ? v.position : idx + 1,
-            cakeType,
-            weight,
-            customWeight,
-            shape,
-            floors,
-          }
-        })
-        .filter((c): c is CakeRow => c !== null)
-    }
+    const cakeRows = normalizeOrderCakes(body.cakes === undefined ? order.cakes : body.cakes, order.cakes)
+    const primaryDecoration = Array.isArray(body.cakes) ? cakeRows[0]?.details?.decoration : undefined
+    const updateData = normalizeOrderFields({ ...order, ...primaryDecoration, ...body }, cakeRows, order.pickupDate)
+    validateCakeDates(cakeRows, updateData.pickupDate, order)
 
-    await prisma.$transaction(async (tx) => {
-      if (Object.keys(updateData).length > 0) {
-        await tx.order.update({
-          where: { id },
-          data: updateData as Parameters<typeof tx.order.update>[0]['data'],
-        })
+    // Keep the first cake in sync with the root fields used by older clients.
+    const sharedDecorChanged = ['coating', 'decorType', 'colors', 'decorDetails', 'observations'].some(key => body[key] !== undefined)
+    if (sharedDecorChanged && cakeRows.length) {
+      cakeRows[0].details = normalizeCakeDetails({ ...cakeRows[0].details, decoration: updateData }, 1)
+    }
+    const shouldReplaceCakes = body.cakes !== undefined || sharedDecorChanged
+    const keptIds = cakeRows.flatMap(cake => cake.id ? [cake.id] : [])
+    const deletedKeys = new Set(order.cakes.filter(cake => !keptIds.includes(cake.id)).map(cake => cake.photoKey))
+    const removeIds = new Set(readPhotoRemovals(body.removePhotoIds))
+    for (const photo of order.photos) {
+      if (!photo.isOtherProducts && deletedKeys.has(photo.cakeKey) && (photo.cakeKey || order.cakes.length === 1)) {
+        removeIds.add(photo.id)
       }
+    }
+    const files = Array.isArray(req.files) ? req.files : []
+    await stageOrderPhotos(files, keptIds.map(id => ({ id })), stagedPhotos)
+    const updated = await prisma.$transaction(async (tx) => {
+      const result = await tx.order.updateMany({
+        where: { id, updatedAt: order.updatedAt },
+        data: { ...updateData, updatedAt: new Date(Math.max(Date.now(), order.updatedAt.getTime() + 1)) },
+      })
+      if (!result.count) return null
       if (shouldReplaceCakes) {
-        await tx.orderCake.deleteMany({ where: { orderId: id } })
-        if (cakeRows.length > 0) {
-          await tx.orderCake.createMany({
-            data: cakeRows.map((row) => ({ ...row, orderId: id })),
-          })
+        await tx.orderCake.deleteMany({ where: { orderId: id, id: { notIn: keptIds } } })
+        for (const { id: cakeId, details, ...cake } of cakeRows) {
+          if (cakeId) await tx.orderCake.update({ where: { id: cakeId }, data: { ...cake, details: details ?? Prisma.DbNull } })
+          else await tx.orderCake.create({ data: { ...cake, details, orderId: id } })
         }
       }
+      const removed = await applyOrderPhotoEdits(tx, id, [...removeIds], stagedPhotos)
+      const saved = await tx.order.findUniqueOrThrow({
+        where: { id },
+        include: {
+          photos: true,
+          cakes: { orderBy: { position: 'asc' } },
+          pickedUpBy: { select: { id: true, username: true } },
+        },
+      })
+      requireOrderContent(saved)
+      return { saved, removed }
     })
-
-    const updated = await prisma.order.findUnique({
-      where: { id },
-      include: {
-        photos: true,
-        cakes: { orderBy: { position: 'asc' } },
-        pickedUpBy: { select: { id: true, username: true } },
-      },
-    })
-    res.json(updated)
+    if (!updated) return conflict()
+    committed = true
+    await removeUnreferencedPhotos(prisma, updated.removed)
+    res.json(updated.saved)
   } catch (error) {
+    if (error instanceof InvalidCakeDetails || error instanceof InvalidOrderPhoto) return res.status(400).json({ error: error.message })
     console.error('Error updating order:', error)
     res.status(500).json({ error: 'Failed to update order' })
+  } finally {
+    if (!committed) await removeUnreferencedPhotos(prisma, stagedPhotos)
   }
 }
 
@@ -219,135 +194,58 @@ export const updateUserStaffNames = async (req: Request, res: Response) => {
   }
 }
 
-export const createUser = async (req: Request, res: Response) => {
-  try {
-    console.log('createUser called, prisma:', prisma ? 'OK' : 'UNDEFINED')
-    console.log('prisma.user:', prisma?.user ? 'OK' : 'UNDEFINED')
-    
-    const { username, password, isDeliveryLocation } = req.body
+const publicUser = { id: true, username: true, isDeliveryLocation: true, createdAt: true, updatedAt: true }
 
-    if (!username || !password) {
-      return res.status(400).json({ error: 'Username and password are required' })
-    }
-
-    // Validate username format
-    if (typeof username !== 'string' || username.trim().length === 0) {
-      return res.status(400).json({ error: 'Username must be a non-empty string' })
-    }
-
-    // Validate password length
-    if (typeof password !== 'string' || password.length < 3) {
-      return res.status(400).json({ error: 'Password must be at least 3 characters long' })
-    }
-
-    // Check if username already exists
-    const existing = await prisma.user.findUnique({
-      where: { username: username.trim() },
-    })
-    if (existing) {
-      return res.status(400).json({ error: 'Username already exists' })
-    }
-
-    // Hash password
-    const bcrypt = require('bcrypt')
-    const hashedPassword = await bcrypt.hash(password, 10)
-
-    // Create user
-    const userData = {
-      username: username.trim(),
-      password: hashedPassword,
-      isDeliveryLocation: Boolean(isDeliveryLocation),
-    }
-    
-    console.log('Creating user with data:', { ...userData, password: '[HIDDEN]' })
-    const user = await prisma.user.create({
-      data: userData,
-      select: {
-        id: true,
-        username: true,
-        isDeliveryLocation: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    })
-    console.log('User created:', user.id)
-
-    const result = user
-
-    res.status(201).json(result)
-  } catch (error: any) {
-    console.error('Error creating user:', error)
-    console.error('Error details:', {
-      message: error.message,
-      code: error.code,
-      meta: error.meta,
-      stack: error.stack
-    })
-    
-    // Provide more specific error messages
-    if (error.code === 'P2002') {
-      // Unique constraint violation
-      const field = error.meta?.target?.[0] || 'field'
-      return res.status(400).json({ 
-        error: `${field} already exists`,
-        details: error.meta 
-      })
-    }
-    
-
-    // Return the actual error message if available, otherwise generic message
-    const errorMessage = error.message || 'Failed to create user'
-    res.status(500).json({ 
-      error: errorMessage,
-      code: error.code,
-      details: process.env.NODE_ENV === 'development' ? error.stack : undefined
-    })
+function userError(res: Response, error: unknown) {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === 'P2002') return res.status(409).json({ error: 'Numele de utilizator există deja.' })
+    if (error.code === 'P2025') return res.status(404).json({ error: 'Contul nu a fost găsit.' })
   }
+  return res.status(500).json({ error: 'Modificarea contului a eșuat.' })
 }
 
-export const updateUser = async (req: Request, res: Response) => {
+export const createUser = (req: Request, res: Response) => saveUser(req, res)
+export const updateUser = (req: Request, res: Response) => saveUser(req, res, req.params.id)
+
+async function saveUser(req: Request, res: Response, id?: string) {
   try {
-    const { id } = req.params
-    const { username, password, isDeliveryLocation } = req.body
-
-    const updateData: any = {}
-    if (username) updateData.username = username
-    if (typeof isDeliveryLocation === 'boolean') updateData.isDeliveryLocation = isDeliveryLocation
-    // Only update password if it's provided and not empty
-    if (password && password.trim()) {
-      const bcrypt = require('bcrypt')
-      updateData.password = await bcrypt.hash(password, 10)
+    const existing = id ? await prisma.user.findUnique({ where: { id }, select: publicUser }) : null
+    if (id && !existing) return res.status(404).json({ error: 'Contul nu a fost găsit.' })
+    const { username = existing?.username, password, isDeliveryLocation } = req.body ?? {}
+    const name = typeof username === 'string' ? username.trim() : ''
+    const admin = existing?.username.toLowerCase() === 'admin'
+    if (!name || name.includes('\0') || (admin ? name !== existing?.username : name.toLowerCase() === 'admin')) {
+      return res.status(400).json({ error: 'Nume de utilizator invalid sau rezervat.' })
     }
-
+    const changePassword = !existing || (password !== undefined && password !== '')
+    const minimum = admin ? 12 : 8
+    if (changePassword && (typeof password !== 'string' || password.trim().length < minimum || Buffer.byteLength(password) > 72)) {
+      return res.status(400).json({ error: `Parola trebuie să aibă minimum ${minimum} caractere și maximum 72 de octeți.` })
+    }
+    const data = {
+      username: name,
+      isDeliveryLocation: typeof isDeliveryLocation === 'boolean' ? isDeliveryLocation : existing?.isDeliveryLocation ?? false,
+    }
+    const hash = changePassword ? await bcrypt.hash(password, 12) : undefined
+    if (!id && hash) {
+      const user = await prisma.user.create({ data: { ...data, password: hash }, select: publicUser })
+      return res.status(201).json(user)
+    }
     const user = await prisma.user.update({
-      where: { id },
-      data: updateData,
-      select: {
-        id: true,
-        username: true,
-        isDeliveryLocation: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+      where: { id }, data: { ...data, password: hash }, select: publicUser,
     })
-    res.json(user)
-  } catch (error) {
-    console.error('Error updating user:', error)
-    res.status(500).json({ error: 'Failed to update user' })
-  }
+    return res.json(user)
+  } catch (error) { return userError(res, error) }
 }
 
 export const deleteUser = async (req: Request, res: Response) => {
   try {
-    const { id } = req.params
-    await prisma.user.delete({
-      where: { id },
+    const { count } = await prisma.user.deleteMany({
+      where: { id: req.params.id, NOT: { username: { equals: 'admin', mode: 'insensitive' } } },
     })
+    if (!count) return res.status(400).json({ error: 'Contul nu poate fi șters.' })
     res.json({ success: true })
-  } catch (error) {
-    console.error('Error deleting user:', error)
-    res.status(500).json({ error: 'Failed to delete user' })
-  }
+  } catch (error) { return userError(res, error) }
 }
 
 export const downloadFoaieDeZahar = async (req: Request, res: Response) => {
@@ -374,13 +272,14 @@ export const downloadFoaieDeZahar = async (req: Request, res: Response) => {
       })),
     })
 
-    // First, try to find photo with isFoaieDeZahar flag set to true
-    let foaieDeZaharPhoto = order.photos.find(photo => (photo as any).isFoaieDeZahar === true)
+    const photoId = typeof req.query.photoId === 'string' ? req.query.photoId : undefined
+    const candidates = photoId ? order.photos.filter(photo => photo.id === photoId) : order.photos
+    let foaieDeZaharPhoto = candidates.find(photo => photo.isFoaieDeZahar)
 
     // If not found, try to find by filename pattern in path or URL
     if (!foaieDeZaharPhoto) {
       console.log('No photo with isFoaieDeZahar flag found, trying filename pattern match')
-      foaieDeZaharPhoto = order.photos.find(photo => {
+      foaieDeZaharPhoto = candidates.find(photo => {
         const pathMatch = photo.path?.toLowerCase().includes('foaie-de-zahar')
         const urlMatch = photo.url?.toLowerCase().includes('foaie-de-zahar')
         return pathMatch || urlMatch
@@ -659,78 +558,42 @@ export const fixFoaieDeZaharFlags = async (req: Request, res: Response) => {
 
 export const deleteOrders = async (req: Request, res: Response) => {
   try {
-    const { orderIds } = req.body
-
-    if (!Array.isArray(orderIds) || orderIds.length === 0) {
-      return res.status(400).json({ error: 'orderIds must be a non-empty array' })
+    const { orderIds } = req.body ?? {}
+    if (!Array.isArray(orderIds) || !orderIds.length || orderIds.some(id => typeof id !== 'string' || !id)) {
+      return res.status(400).json({ error: 'orderIds must be a non-empty array of IDs' })
     }
 
-    const fs = require('fs')
-    const path = require('path')
-    const STORAGE_BASE = process.env.STORAGE_BASE || process.env.RAILWAY_VOLUME_MOUNT_PATH || process.cwd()
-    const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(STORAGE_BASE, 'uploads')
-    const PDF_DIR = process.env.PDF_DIR || path.join(STORAGE_BASE, 'pdfs')
-
-    // Step 1: Fetch orders with photos
-    const orders = await prisma.order.findMany({
-      where: {
-        id: { in: orderIds },
-      },
-      include: {
-        photos: true,
-      },
+    const orders = await prisma.$transaction(async tx => {
+      // Serialize against edits so staged photos cannot be committed between
+      // collecting file references and the cascading order delete.
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Order" WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE
+      `
+      if (!locked.length) return []
+      const where = { id: { in: locked.map(order => order.id) } }
+      const rows = await tx.order.findMany({
+        where, select: { pdfPath: true, photos: { select: { url: true, path: true } } },
+      })
+      await tx.uploadPhoto.deleteMany({ where: { linkedPhoto: { orderId: where.id } } })
+      await tx.order.deleteMany({ where })
+      return rows
     })
+    if (!orders.length) return res.status(404).json({ error: 'No orders found with the provided IDs' })
 
-    if (orders.length === 0) {
-      return res.status(404).json({ error: 'No orders found with the provided IDs' })
-    }
-
-    // Step 2: Collect all file paths to delete
-    const filesToDelete: string[] = []
-
-    for (const order of orders) {
-      // Add PDF path if exists
-      if (order.pdfPath) {
-        filesToDelete.push(order.pdfPath)
-      }
-
-      // Add photo paths if they exist
-      for (const photo of order.photos) {
-        if (photo.path) {
-          filesToDelete.push(photo.path)
-        }
-      }
-    }
-
-    // Step 3: Delete files from disk
-    let deletedCount = 0
-    let failedCount = 0
-
-    for (const filePath of filesToDelete) {
+    const files = await removeUnreferencedPhotos(prisma, orders.flatMap(order => order.photos))
+    const base = process.env.STORAGE_BASE || process.env.RAILWAY_VOLUME_MOUNT_PATH || process.cwd()
+    const pdfDir = path.resolve(process.env.PDF_DIR || path.join(base, 'pdfs'))
+    for (const { pdfPath } of orders) {
+      if (!pdfPath || path.dirname(path.resolve(pdfPath)) !== pdfDir || !/\.pdf$/i.test(pdfPath)) continue
       try {
-        if (fs.existsSync(filePath)) {
-          fs.unlinkSync(filePath)
-          deletedCount++
-        }
+        if (await prisma.order.findFirst({ where: { pdfPath }, select: { id: true } })) continue
+        await unlink(pdfPath)
+        files.deletedFiles++
       } catch (error) {
-        failedCount++
-        console.error(`Failed to delete file: ${filePath}`, error)
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') files.failedFiles++
       }
     }
-
-    // Step 4: Delete orders from database (photos will be deleted automatically due to cascade)
-    const deleteResult = await prisma.order.deleteMany({
-      where: {
-        id: { in: orderIds },
-      },
-    })
-
-    res.json({
-      success: true,
-      deletedOrders: deleteResult.count,
-      deletedFiles: deletedCount,
-      failedFiles: failedCount,
-    })
+    res.json({ success: true, deletedOrders: orders.length, ...files })
   } catch (error) {
     console.error('Error deleting orders:', error)
     res.status(500).json({ error: 'Failed to delete orders' })

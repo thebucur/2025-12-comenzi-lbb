@@ -1,3 +1,4 @@
+import { currentUsername } from '../services/session'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
@@ -35,7 +36,7 @@ interface InventoryCategory {
 
 function InventoryTST() {
   const navigate = useNavigate()
-  const username = localStorage.getItem('authToken') || 'Unknown'
+  const username = currentUsername() || 'Unknown'
   const today = formatBucharestDate(new Date())
   
   const [categories, setCategories] = useState<InventoryCategory[]>([])

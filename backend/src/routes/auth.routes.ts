@@ -1,33 +1,16 @@
 import { Router } from 'express'
-import { login, getGlobalConfig, seedAdmin } from '../controllers/auth.controller'
+import { login, getGlobalConfig } from '../controllers/auth.controller'
+import prisma from '../lib/prisma'
+import { authenticateOrderEditor } from '../middleware/order-edit-session'
 
 const router = Router()
-
 router.post('/login', login)
-router.get('/config', getGlobalConfig)
-router.post('/seed-admin', seedAdmin) // Public endpoint to seed admin user
-
-// Test route to verify auth routes are working
-router.get('/test', (req, res) => {
-  res.json({ message: 'Auth routes are working', timestamp: new Date().toISOString() })
+router.get('/config', authenticateOrderEditor, getGlobalConfig)
+router.post('/logout', authenticateOrderEditor, async (req, res, next) => {
+  try {
+    // Cascades only to sessions delegated by this login.
+    await prisma.authSession.deleteMany({ where: { id: req.session!.id } })
+    res.sendStatus(204)
+  } catch (error) { next(error) }
 })
-
 export default router
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

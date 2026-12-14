@@ -1,3 +1,5 @@
+import { lanOrigin } from './photoUpload'
+
 /**
  * Get the local network IP address for mobile device access
  * This replaces localhost with the actual local IP so mobile devices can connect
@@ -8,7 +10,7 @@ export function getLocalNetworkUrl(): string {
     // Check if we have a stored IP address
     const storedIP = localStorage.getItem('localNetworkIP')
     if (storedIP) {
-      return `http://${storedIP}:3000`
+      return lanOrigin(window.location.origin, storedIP)
     }
     
     // Try to detect from window.location if available
@@ -35,7 +37,7 @@ export function getLocalNetworkUrl(): string {
 export function setLocalNetworkIP(ip: string): void {
   localStorage.setItem('localNetworkIP', ip)
   console.log(`Local network IP set to: ${ip}`)
-  console.log(`QR codes will now use: http://${ip}:3000`)
+  console.log(`QR codes will now use: ${lanOrigin(window.location.origin, ip)}`)
 }
 
 /**

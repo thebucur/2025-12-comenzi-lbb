@@ -1,3 +1,4 @@
+import { currentUsername } from '../services/session'
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import ProgressStepper from './ProgressStepper'
@@ -6,9 +7,10 @@ import Screen2Sortiment from './screens/Screen2Sortiment'
 import Screen3Decor from './screens/Screen3Decor'
 import Screen4Finalizare from './screens/Screen4Finalizare'
 import { useOrder } from '../context/OrderContext'
+import { cancelPhotoSessions } from '../services/photoUpload'
 
 type WizardProps = {
-  onLogout?: () => void
+  onLogout?: () => Promise<boolean>
 }
 
 function Wizard({ onLogout }: WizardProps) {
@@ -17,8 +19,8 @@ function Wizard({ onLogout }: WizardProps) {
   const initialStep = parseInt(searchParams.get('step') || '1')
   const [currentStep, setCurrentStep] = useState(initialStep)
   const isEditingFromReview = searchParams.get('edit') === '1'
-  const { validateStep, order, resetOrder, updateOrder } = useOrder()
-  const username = localStorage.getItem('authToken')
+  const { validateStep, order, resetOrder } = useOrder()
+  const username = currentUsername()
   const [showResetModal, setShowResetModal] = useState(false)
   const topSectionRef = useRef<HTMLDivElement>(null)
 
@@ -92,11 +94,11 @@ function Wizard({ onLogout }: WizardProps) {
     }
   }
 
-  const handleLogout = (e?: React.MouseEvent) => {
+  const handleLogout = async (e?: React.MouseEvent) => {
     e?.preventDefault()
     e?.stopPropagation()
     // Call parent logout handler to update App state
-    onLogout?.()
+    if (onLogout && !await onLogout()) return
     // Navigate to login - the route guard will handle redirect if needed
     navigate('/login', { replace: true })
   }
@@ -112,16 +114,7 @@ function Wizard({ onLogout }: WizardProps) {
   }
 
   const handleConfirmReset = () => {
-    // Clear the upload session ID to stop photo polling
-    localStorage.removeItem('currentUploadSession')
-    
-    // Dispatch event to signal session cleared (so Screen3Decor can stop polling)
-    window.dispatchEvent(new CustomEvent('uploadSessionCleared'))
-    
-    // Explicitly clear photos first, then reset the order
-    updateOrder({ photos: [], otherProductPhotos: [], foaieDeZaharPhoto: null })
-    
-    // Reset the order (clears all order data)
+    if (order.uploadSessionId && !order.orderNumber) void cancelPhotoSessions([order.uploadSessionId])
     resetOrder()
     
     // Navigate back to step 1

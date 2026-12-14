@@ -72,6 +72,7 @@ export interface Order {
   observations: string
   photos: string[]
   otherProductPhotos: string[]
+  uploadSessionId?: string
   foaieDeZaharPhoto: string | null
 
   // Patiserie checkbox — when true, the print email is sent twice
@@ -83,7 +84,7 @@ export interface Order {
 
 export interface OrderContextType {
   order: Order
-  updateOrder: (updates: Partial<Order>) => void
+  updateOrder: (updates: Partial<Order> | ((previous: Order) => Partial<Order> | undefined)) => void
   resetOrder: () => void
   validateStep: (step: number) => boolean
 }

@@ -47,6 +47,12 @@ model Order {
   
   // User who created the order
   createdByUsername     String?
+  requestHash           String?
+  createdById           String?
+  createdBy             User? @relation("CreatedOrders", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([createdById, pickupDate])
+  @@index([pickupDate])
   
   // User who picked up the order
   pickedUpByUserId      String?
@@ -68,6 +74,8 @@ model OrderCake {
   customWeight  String?
   shape         String?
   floors        String?
+  details       Json?
+  photoKey      String?  @unique
   createdAt     DateTime @default(now())
 
   @@index([orderId, position])
@@ -81,12 +89,15 @@ model Photo {
   path            String?
   isFoaieDeZahar  Boolean  @default(false)
   isOtherProducts Boolean  @default(false)
+  cakeKey         String?
   createdAt       DateTime @default(now())
 
   linkedFromUploads UploadPhoto[]
 }
 
 model UploadSession {
+  ownerId String?
+  closedAt DateTime?
   id        String   @id
   orderId   String?
   order     Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
@@ -126,6 +137,8 @@ model OrderCounter {
 }
 
 model User {
+  sessions AuthSession[]
+  createdOrders Order[] @relation("CreatedOrders")
   id                 String       @id @default(uuid())
   username           String       @unique
   password           String       // Hashed password
@@ -200,4 +213,20 @@ model InventoryProduct {
   updatedAt        DateTime          @updatedAt
   
   @@unique([categoryId, name])
+}
+
+model AuthSession {
+  id String @id
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scope String
+  passwordVersion String
+  expiresAt DateTime
+  parentId String?
+  parent AuthSession? @relation("EntrySessions", fields: [parentId], references: [id], onDelete: Cascade)
+  children AuthSession[] @relation("EntrySessions")
+
+  @@index([userId])
+  @@index([parentId])
+  @@index([expiresAt])
 }

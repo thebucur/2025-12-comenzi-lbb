@@ -1,7 +1,7 @@
 import axios from 'axios'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import api from '../services/api'
+import api, { storeSession } from '../services/api'
 
 function AdminLogin() {
   const navigate = useNavigate()
@@ -16,14 +16,19 @@ function AdminLogin() {
     setLoading(true)
 
     try {
-      // Authenticate with backend using admin credentials
-      // Default credentials: admin / 0000
       const response = await api.post('/auth/login', { username, password, loginContext: 'admin' })
-      const { user, token } = response.data
+      const { orderEditToken, adminAccess } = response.data
+      if (!adminAccess) {
+        setError('Panoul de administrare este disponibil administratorului.')
+        return
+      }
 
-      // Store admin authentication token
-      // Use token from response if available, otherwise fallback to username
-      localStorage.setItem('adminAuthToken', token || user.username)
+      if (!orderEditToken) {
+        setError('Pentru acces la administrare, contul trebuie să aibă o parolă proprie.')
+        return
+      }
+
+      storeSession(true, orderEditToken)
       
       // Dispatch custom event to trigger auth state update
       window.dispatchEvent(new Event('adminAuthChange'))

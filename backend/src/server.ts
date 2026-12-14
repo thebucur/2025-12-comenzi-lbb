@@ -3,9 +3,11 @@ import cors from 'cors'
 import dotenv from 'dotenv'
 import path from 'path'
 import { PrismaClient } from '@prisma/client'
-import bcrypt from 'bcrypt'
+import { initializeAdmin } from './services/initial-admin'
+import { checkPrivateFile, privateFiles } from './middleware/private-files'
 import prisma from './lib/prisma'
 import ordersRoutes from './routes/orders.routes'
+import { authenticateOrderEditor } from './middleware/order-edit-session'
 import uploadRoutes from './routes/upload.routes'
 import reportsRoutes from './routes/reports.routes'
 import adminRoutes from './routes/admin.routes'
@@ -35,7 +37,10 @@ if (!envLoaded) {
 }
 
 // Build marker to verify deployed code version
-const BUILD_VERSION = 'pdf-unique-20251223'
+const BUILD_VERSION = process.env.RAILWAY_GIT_COMMIT_SHA || 'local'
+if (process.env.NODE_ENV === 'production' && (process.env.ORDER_EDIT_SESSION_SECRET?.trim().length ?? 0) < 32) {
+  throw new Error('ORDER_EDIT_SESSION_SECRET must be configured with at least 32 characters in production.')
+}
 
 // Function to automatically seed the database
 async function seedDatabase() {
@@ -49,92 +54,19 @@ async function seedDatabase() {
     
     // Initialize order counter
     await prisma.orderCounter.upsert({
-      where: { id: 'main-counter' },
+      where: { id: 'global-counter' },
       update: {},
       create: {
-        id: 'main-counter',
+        id: 'global-counter',
         lastOrder: 0,
       },
     })
     console.log('✅ Order counter initialized')
 
-    // Create default admin user if it doesn't exist
-    const adminPassword = await bcrypt.hash('0000', 10)
-    const adminUser = await prisma.user.upsert({
-      where: { username: 'admin' },
-      update: {
-        password: adminPassword, // Update password in case it was changed
-      },
-      create: {
-        username: 'admin',
-        password: adminPassword,
-      },
-    })
-
-    // Verify the admin user was created/updated
-    const verifyUser = await prisma.user.findUnique({
-      where: { username: 'admin' },
-    })
-
-    if (!verifyUser) {
-      throw new Error('Failed to create admin user - user not found after creation')
+    await initializeAdmin(prisma)
+    if (!await prisma.user.count({ where: { isDeliveryLocation: true } })) {
+      console.warn('Nicio cofetărie nu este activă pentru ridicare. Configurează locațiile în Administrare.')
     }
-
-    // Verify password can be compared
-    const passwordValid = await bcrypt.compare('0000', verifyUser.password)
-    if (!passwordValid) {
-      throw new Error('Failed to verify admin password - password comparison failed')
-    }
-
-    console.log('✅ Admin user verified: username=admin, password=0000')
-    console.log(`✅ Admin user ID: ${verifyUser.id}`)
-
-    // Seed default location users with staff names as sub-categories
-    const DEFAULT_STAFF_NAMES = ['ALINA', 'DANA', 'MIRELA', 'LIVIA']
-    const LOCATION_USERS = ['CARAIMAN', 'NORD', 'TIMKEN', 'LABORATOR', 'CENTRU']
-    const defaultPassword = await bcrypt.hash('0000', 10)
-
-    for (const username of LOCATION_USERS) {
-      const existing = await prisma.user.findUnique({ where: { username } })
-      if (!existing) {
-        await prisma.user.create({
-          data: {
-            username,
-            password: defaultPassword,
-            staffNames: DEFAULT_STAFF_NAMES,
-          },
-        })
-        console.log(`✅ Created location user: ${username}`)
-      } else {
-        const currentStaff = Array.isArray(existing.staffNames) ? existing.staffNames : []
-        if (currentStaff.length === 0) {
-          await prisma.user.update({
-            where: { username },
-            data: { staffNames: DEFAULT_STAFF_NAMES },
-          })
-          console.log(`✅ Updated location user staffNames: ${username}`)
-        } else {
-          console.log(`✅ Location user already exists: ${username}`)
-        }
-      }
-    }
-
-    // Remove old staff-as-users entries (ALINA, DANA, MIRELA, LIVIA should not be top-level users)
-    for (const staffName of DEFAULT_STAFF_NAMES) {
-      const oldUser = await prisma.user.findUnique({ where: { username: staffName } })
-      if (oldUser) {
-        const hasOrders = await prisma.order.count({ where: { pickedUpByUserId: oldUser.id } })
-        const hasInventories = await prisma.inventory.count({ where: { userId: oldUser.id } })
-        if (hasOrders === 0 && hasInventories === 0) {
-          await prisma.user.delete({ where: { id: oldUser.id } })
-          console.log(`🗑️ Removed old staff-as-user: ${staffName}`)
-        } else {
-          console.log(`⚠️ Cannot remove ${staffName} - has ${hasOrders} orders and ${hasInventories} inventories linked`)
-        }
-      }
-    }
-
-    console.log('✅ Database seeded successfully!')
 
     // Seed inventory products if they don't exist
     const categoriesCount = await prisma.inventoryCategory.count()
@@ -145,9 +77,6 @@ async function seedDatabase() {
     } else {
       console.log(`✅ Inventory products already exist (${categoriesCount} categories)`)
     }
-  } catch (error) {
-    console.warn('⚠️ Seeding warning (continuing anyway):', error)
-    // Don't fail startup if seeding fails - admin might already exist
   } finally {
     await prisma.$disconnect()
   }
@@ -262,6 +191,7 @@ if (process.env.GMAIL_CLIENT_ID && process.env.GMAIL_REFRESH_TOKEN) {
 // Enhanced CORS configuration for mobile devices and Railway deployment
 const allowedOrigins = [
   'http://localhost:5173',
+  'http://127.0.0.1:5173',
   'http://localhost:3000',
   'http://localhost:5000',
   // Allow all Railway frontend domains
@@ -301,15 +231,15 @@ app.use(cors({
     }
   },
   credentials: true,
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
-  exposedHeaders: ['Content-Length', 'X-Foo', 'X-Bar'],
+  exposedHeaders: ['Content-Length', 'Content-Disposition', 'X-Foo', 'X-Bar'],
   maxAge: 86400, // 24 hours
 }))
 
 // Increase body size limit for file uploads
-app.use(express.json({ limit: '50mb' }))
-app.use(express.urlencoded({ extended: true, limit: '50mb' }))
+app.use(express.json({ limit: '2mb' }))
+app.use(express.urlencoded({ extended: true, limit: '2mb' }))
 
 // Use Railway persistent volume for production, local directory for development
 const STORAGE_BASE = process.env.STORAGE_BASE || process.env.RAILWAY_VOLUME_MOUNT_PATH || process.cwd()
@@ -322,57 +252,12 @@ console.log(`   STORAGE_BASE: ${STORAGE_BASE}`)
 console.log(`   UPLOAD_DIR: ${UPLOAD_DIR}`)
 console.log(`   PDF_DIR: ${PDF_DIR}`)
 
-// Serve uploaded files with CORS headers
-app.use('/uploads', (req, res, next) => {
-  // Set CORS headers for image requests
-  const origin = req.headers.origin
-  if (origin) {
-    const isAllowed = allowedOrigins.some(allowed => {
-      if (typeof allowed === 'string') {
-        return origin === allowed
-      } else if (allowed instanceof RegExp) {
-        return allowed.test(origin)
-      }
-      return false
-    })
-    
-    if (isAllowed || process.env.NODE_ENV !== 'production') {
-      res.setHeader('Access-Control-Allow-Origin', origin)
-      res.setHeader('Access-Control-Allow-Credentials', 'true')
-    }
-  }
-  
-  // Set cache headers for images
-  res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
-  
+app.use('/uploads', checkPrivateFile, express.static(UPLOAD_DIR, { dotfiles: 'deny', index: false, redirect: false }))
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
   next()
-}, express.static(UPLOAD_DIR))
-
-// Serve PDF files
-app.use('/pdfs', (req, res, next) => {
-  // Set CORS headers for PDF requests
-  const origin = req.headers.origin
-  if (origin) {
-    const isAllowed = allowedOrigins.some(allowed => {
-      if (typeof allowed === 'string') {
-        return origin === allowed
-      } else if (allowed instanceof RegExp) {
-        return allowed.test(origin)
-      }
-      return false
-    })
-    
-    if (isAllowed || process.env.NODE_ENV !== 'production') {
-      res.setHeader('Access-Control-Allow-Origin', origin)
-      res.setHeader('Access-Control-Allow-Credentials', 'true')
-    }
-  }
-  
-  // Set cache headers for PDFs
-  res.setHeader('Cache-Control', 'public, max-age=3600')
-  
-  next()
-}, express.static(PDF_DIR))
+})
+app.use(['/api/orders', '/api/admin/orders', '/api/upload'], privateFiles)
 
 // Health/version endpoint to verify deployed backend build
 app.get('/api/version', (_req, res) => {
@@ -388,38 +273,9 @@ app.use('/api/auth', authRoutes)
 app.use('/api/config', configRoutes)
 app.use('/api/inventory', inventoryRoutes)
 app.use('/api/inventory-products', inventoryProductsRoutes)
-app.use('/api/ai', aiRoutes)
+app.use('/api/ai', authenticateOrderEditor, aiRoutes)
 
-// Log registered routes on startup
-console.log('Registered routes:')
-console.log('  GET  /api/auth/test')
-console.log('  POST /api/auth/login')
-console.log('  GET  /api/auth/config')
-console.log('  POST /api/auth/seed-admin')
-console.log('  DELETE /api/admin/orders/all (temporary - delete all orders)')
-
-// Root route
-app.get('/', (req, res) => {
-  res.json({ 
-    message: 'Cake Ordering API',
-    version: '1.0.0',
-    endpoints: {
-      health: '/health',
-      orders: '/api/orders',
-      upload: '/api/upload',
-      reports: '/api/reports',
-      admin: '/api/admin',
-      auth: {
-        base: '/api/auth',
-        login: 'POST /api/auth/login',
-        config: 'GET /api/auth/config',
-        seedAdmin: 'POST /api/auth/seed-admin',
-        test: 'GET /api/auth/test'
-      },
-      config: '/api/config'
-    }
-  })
-})
+app.get('/', (_req, res) => res.json({ message: 'Cake Ordering API' }))
 
 // Health check with database status
 app.get('/health', async (req, res) => {
@@ -441,7 +297,7 @@ app.get('/health', async (req, res) => {
   } catch (error) {
     healthStatus.database = { 
       status: 'disconnected', 
-      error: error instanceof Error ? error.message : 'Unknown error' 
+      error: 'Database unavailable'
     }
     healthStatus.status = 'degraded'
     return res.status(503).json(healthStatus)
@@ -466,35 +322,27 @@ app.get('/health/db', async (req, res) => {
   } catch (error) {
     res.status(503).json({
       status: 'error',
-      error: error instanceof Error ? error.message : 'Unknown error',
+      error: 'Database unavailable',
       timestamp: new Date().toISOString(),
       database: 'disconnected',
     })
   }
 })
 
-// 404 handler - must be after all routes
-app.use((req, res) => {
-  res.status(404).json({ 
-    error: 'Not Found',
-    message: `Route ${req.method} ${req.path} not found`,
-    availableRoutes: {
-      auth: {
-        login: 'POST /api/auth/login',
-        config: 'GET /api/auth/config',
-        seedAdmin: 'POST /api/auth/seed-admin',
-        test: 'GET /api/auth/test'
-      }
-    }
-  })
-})
+app.use(((error, _req, res, next) => {
+  if (res.headersSent) return next(error)
+  const status = error.status === 413 ? 413 : error.status === 400 ? 400 : 500
+  console.error('Request failed', status, error.code ?? error.name)
+  res.status(status).json({ error: status === 500 ? 'Eroare internă.' : 'Cerere invalidă.' })
+}) as express.ErrorRequestHandler)
+app.use((_req, res) => { res.status(404).json({ error: 'Not Found' }) })
 
 // Initialize database (seed) before starting server
 seedDatabase().then(() => {
   startServer()
 }).catch((error) => {
-  console.error('❌ Failed to seed database, starting server anyway:', error)
-  startServer()
+  console.error('Database initialization failed:', error.message)
+  process.exit(1)
 })
 
 function startServer() {
