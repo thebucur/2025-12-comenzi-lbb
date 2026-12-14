@@ -141,9 +141,11 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globIgnores: ['**/{ReportsView,InventoryProductsManager,jszip.min}-*.js'],
+        importScripts: ['/retire-api-cache.js'],
         navigateFallback: '/index.html',
         navigateFallbackAllowlist: [/^\//], // Allow all SPA routes (denylist excludes /admin)
-        navigateFallbackDenylist: [/^\/admin/],
+        navigateFallbackDenylist: [/^\/(?:admin|api|uploads|pdfs)(?:\/|$)/],
         runtimeCaching: [
           { urlPattern: /\/(?:api|uploads|pdfs)\//, handler: 'NetworkOnly' },
         ]
