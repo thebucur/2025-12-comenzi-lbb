@@ -9,7 +9,7 @@ import { formatBucharestDate, formatBucharestTime } from '../../utils/date'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
 import type { CakeDecoration, CakeDetails, Floors } from '../../types/order.types'
-import { cakeFloorOptions, emptyCakeDecoration, findUnlistedCakeExclusion, formatCakeExclusions, getCakeDecoration, groupOrderPhotos, isTieredCakeWeight } from '../../utils/cakeOrder'
+import { cakeExclusionWarnings, cakeFloorOptions, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, groupOrderPhotos, isTieredCakeWeight } from '../../utils/cakeOrder'
 import CakeExclusionFields from '../CakeExclusionFields'
 import CakeExtraDetails from '../CakeExtraDetails'
 import CakePhotoGallery from '../CakePhotoGallery'
@@ -906,8 +906,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                           {(cake.id || cake.cakeType) && <>
                             <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients =>
                               patchCake({ details: { ...cake.details, excludedIngredients } })} />
-                            {(findUnlistedCakeExclusion(decoration.observations, cake.details?.excludedIngredients) ||
-                              findUnlistedCakeExclusion(decoration.decorDetails, cake.details?.excludedIngredients)) && (
+                            {cakeExclusionWarnings(decoration, cake.details?.excludedIngredients).length > 0 && (
                               <p className="text-sm font-semibold text-amber-900">Trebuie exclus un ingredient? Adaugă-l ca să apară lângă tipul tortului.</p>
                             )}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-primary/30 pt-3">

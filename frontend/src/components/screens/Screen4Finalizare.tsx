@@ -5,7 +5,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import { displayCakeType, emptyCakeDecoration, findUnlistedCakeExclusion, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import { cakeExclusionWarnings, displayCakeType, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
 import type { CakeDelivery } from '../../types/order.types'
 import CakeExclusionFields from '../CakeExclusionFields'
 import CakeDeliveryEditor from '../CakeDeliveryEditor'
@@ -42,12 +42,8 @@ function Screen4Finalizare() {
   const exclusionEditor = useRef<HTMLDivElement>(null)
   const confirmedCakes = order.cakes.filter(isCakeValid)
   const exclusionWarnings = confirmedCakes.flatMap((cake, index) => {
-    const ingredients = cake.details?.excludedIngredients
-    const decor = getCakeDecoration(cake, index, order)
-    const observation = findUnlistedCakeExclusion(decor?.observations, ingredients)
-    const decorDetail = findUnlistedCakeExclusion(decor?.decorDetails, ingredients)
-    if (!observation && !decorDetail) return []
-    return [{ id: cake.id, number: index + 1, phrase: observation ?? decorDetail, source: observation ? 'Observații' : 'Detalii decor' }]
+    const warnings = cakeExclusionWarnings(getCakeDecoration(cake, index, order), cake.details?.excludedIngredients)
+    return warnings.length ? [{ id: cake.id, number: index + 1, warnings }] : []
   })
   const warningKey = JSON.stringify(exclusionWarnings)
   const firstWarning = exclusionWarnings[0]
@@ -681,13 +677,15 @@ function Screen4Finalizare() {
             </span>
           ) : confirmingExclusions && firstWarning ? (
             <>
-              <span className="block break-words text-base">
-                {confirmedCakes.length > 1 && `Tort ${firstWarning.number} · `}
-                Ai la {firstWarning.source.toLowerCase()} „{firstWarning.phrase}”. Sigur nu trebuie excluse ingrediente?
-              </span>
-              {exclusionWarnings.length > 1 && <span className="mt-1 block text-sm">
-                Verifică și celelalte torturi cu atenționări ({exclusionWarnings.length - 1}).
-              </span>}
+              <span className="block text-base">Sigur nu trebuie excluse ingrediente?</span>
+              {exclusionWarnings.map(({ id, number, warnings }) => (
+                <span key={id} className="mt-2 block break-words text-sm">
+                  {confirmedCakes.length > 1 && <span className="block">Tort {number}</span>}
+                  {warnings.map(({ source, phrases }) => (
+                    <span key={source} className="block">{source} · {phrases.join(' · ')}</span>
+                  ))}
+                </span>
+              ))}
               <span className="mt-2 block text-lg">Trimite comanda oricum</span>
             </>
           ) : <span className="text-xl sm:text-2xl">🚀 TRIMITE COMANDA</span>}

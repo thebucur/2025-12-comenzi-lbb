@@ -12,16 +12,28 @@ function normalizedIngredient(value: string) {
     .trim().replace(/^fara\b\s*/u, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 }
 
-export function findUnlistedCakeExclusion(notes: string | null | undefined, ingredients: readonly string[] = []) {
-  const listed = new Set(ingredients.map(normalizedIngredient).filter(Boolean))
-  const phrases = (notes ?? '').normalize('NFC').matchAll(/(?<!\p{L})(f[aă]r[aă](?!\p{L})(?:(?!\bf[aă]r[aă](?!\p{L}))[^\n.,;!?])*)/giu)
+export function findUnlistedCakeExclusions(notes: string | null | undefined, ingredients: readonly string[] = []) {
+  const seen = new Set(ingredients.map(normalizedIngredient).filter(Boolean))
+  const exclusions: string[] = []
+  const phrases = (notes ?? '').normalize('NFC').matchAll(/(?<!\p{L})f[aă]r[aă](?!\p{L})((?:(?!\bf[aă]r[aă](?!\p{L}))[^\n.;!?])*)/giu)
   for (const [, value] of phrases) {
-    const phrase = value.trim().replace(/\s+(?:și|si|sau)$/iu, '')
-    if (!listed.has(normalizedIngredient(phrase))) {
-      return phrase.length > 65 ? `${phrase.slice(0, 62).trimEnd()}…` : phrase
+    const list = value.trim().replace(/^[\s,:]+|[\s,:]+$/gu, '').replace(/\s+(?:și|si|sau)$/iu, '')
+    if (seen.has(normalizedIngredient(list))) continue
+    for (const item of list.split(/\s*,\s*|\s+(?:și|si|sau)\s+/iu)) {
+      const ingredient = normalizedIngredient(item)
+      if (!ingredient || seen.has(ingredient)) continue
+      seen.add(ingredient)
+      exclusions.push(`fără ${item.trim()}`)
     }
   }
-  return null
+  return exclusions
+}
+
+export function cakeExclusionWarnings(decoration: CakeDecoration | undefined, ingredients?: readonly string[]) {
+  return [
+    { source: 'Detalii decor', phrases: findUnlistedCakeExclusions(decoration?.decorDetails, ingredients) },
+    { source: 'Observații', phrases: findUnlistedCakeExclusions(decoration?.observations, ingredients) },
+  ].filter(({ phrases }) => phrases.length > 0)
 }
 
 export function cakeFloorOptions(configured: readonly Floors[] = ['2', '3', '4', '5']): Floors[] {
