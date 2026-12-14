@@ -7,8 +7,19 @@ export function formatCakeExclusions(ingredients: readonly string[] = []) {
     .map(ingredient => `FĂRĂ ${ingredient.toLocaleUpperCase('ro-RO')}`).join(' · ')
 }
 
-export function hasPossibleCakeExclusion(observations: string | null | undefined) {
-  return /(^|[^\p{L}])f[aă]r[aă](?=$|[^\p{L}])/iu.test(observations ?? '')
+export function findPossibleCakeExclusion(notes: string | null | undefined) {
+  const match = /(?:^|[^\p{L}])(f[aă]r[aă](?!\p{L})[^\n.,;!?]*)/iu.exec(notes ?? '')
+  const phrase = match?.[1].trim()
+  if (!phrase) return null
+  return phrase.length > 65 ? `${phrase.slice(0, 62).trimEnd()}…` : phrase
+}
+
+export function cakeFloorOptions(configured: readonly Floors[] = ['2', '3', '4', '5']): Floors[] {
+  return ['2', ...configured.filter(floor => floor !== '1' && floor !== '2')]
+}
+
+export function isTieredCakeWeight(weight: string | null | undefined) {
+  return weight === '3 KG' || weight === 'ALTĂ GREUTATE'
 }
 
 export const emptyCakeDecoration: CakeDecoration = {
@@ -69,8 +80,7 @@ export function validateCakeSortimentBlock(
   const showShape =
     weight === '2 KG' || weight === '2.5 KG' || weight === '3 KG' || weight === 'ALTĂ GREUTATE'
   if (showShape && !shape) return false
-  const showFloors = weight === '3 KG' || weight === 'ALTĂ GREUTATE'
-  if (showFloors && !floors) return false
+  if (isTieredCakeWeight(weight) && !floors) return false
   return true
 }
 
