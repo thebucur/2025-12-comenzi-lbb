@@ -16,12 +16,14 @@ function Wizard({ onLogout }: WizardProps) {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const requestedStep = Number(searchParams.get('step'))
-  const currentStep = [2, 3, 4].includes(requestedStep) ? requestedStep : 1
+  const routeStep = [2, 3, 4].includes(requestedStep) ? requestedStep : 1
+  const { validateStep, order, resetOrder, updateOrder } = useOrder()
+  const needsOrderDetails = routeStep > 1 && !validateStep(1)
+  const currentStep = needsOrderDetails ? 1 : routeStep
   const isEditingFromReview = searchParams.get('edit') === '1'
-  const flow = searchParams.get('flow')
+  const flow = searchParams.get('flow') ?? (needsOrderDetails ? 'cake' : null)
   const onOrderMenu = currentStep === 1 && !isEditingFromReview && !flow
   const canGoBack = currentStep > 1 || !onOrderMenu && !isEditingFromReview
-  const { validateStep, order, resetOrder, updateOrder } = useOrder()
   const requestedCake = searchParams.get('cake')
   const selectedAdditionalCake = order.cakes.filter(isCakeStarted).slice(1).find(cake => cake.id === requestedCake)
   const orderStepIsValid = (step: number) => step === 3 && selectedAdditionalCake
@@ -33,6 +35,11 @@ function Wizard({ onLogout }: WizardProps) {
     (username === 'TEST-LOCAL' || sessionStorage.getItem('lbbLocalTestUser') === username && Boolean(username))
   const [showResetModal, setShowResetModal] = useState(false)
   const topSectionRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!needsOrderDetails) return
+    setSearchParams({ step: '1', flow: flow ?? 'cake', ...(isEditingFromReview ? { edit: '1' } : {}) }, { replace: true })
+  }, [needsOrderDetails, flow, isEditingFromReview, setSearchParams])
 
   // Scroll to top when step changes (so each new panel starts at the top)
   useEffect(() => {

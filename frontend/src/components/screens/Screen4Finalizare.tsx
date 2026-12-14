@@ -4,7 +4,8 @@ import { makeEmptyCake, useOrder } from '../../context/OrderContext'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
-import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
+import { formatPhoneDisplay, normalizePhoneDigits } from '../../utils/phone'
+import { getOrderEntryErrors } from '../../utils/orderEntry'
 import { cakeExclusionWarnings, displayCakeType, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
 import type { CakeDelivery } from '../../types/order.types'
 import CakeExclusionFields from '../CakeExclusionFields'
@@ -204,15 +205,7 @@ function Screen4Finalizare() {
     setIsSubmitting(true)
     try {
       // Validate required fields before submission
-      const missingFields: string[] = []
-      
-      if (!order.deliveryMethod) missingFields.push('Metodă de livrare')
-      if (!order.staffName) missingFields.push('Nume angajat')
-      if (!order.clientName?.trim()) missingFields.push('Nume client')
-      if (!isCompletePhoneNumber(order.phoneNumber)) {
-        missingFields.push(getPhoneValidationError(order.phoneNumber) || 'Număr de telefon invalid')
-      }
-      if (!order.pickupDate) missingFields.push('Data ridicării')
+      const missingFields = getOrderEntryErrors(order)
       
       const startedCakes = order.cakes.filter(isCakeStarted)
       const hasAnyCake = startedCakes.length > 0

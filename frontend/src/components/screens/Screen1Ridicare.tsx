@@ -4,6 +4,7 @@ import { getTodayString, toBucharestDateString } from '../../utils/date'
 import api from '../../services/api'
 import { usePickupLocations } from '../../hooks/usePickupLocations'
 import { getPhoneValidationError, normalizePhoneDigits } from '../../utils/phone'
+import { getOrderEntryErrors } from '../../utils/orderEntry'
 import OrderTimeFields, { cakeOrderHours, quarterHourMinutes } from '../OrderTimeFields'
 import { OrderMethodCards, OrderPickupCards } from '../OrderReceivingCards'
 
@@ -107,6 +108,7 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
   }
 
   const phoneError = getPhoneValidationError(order.phoneNumber)
+  const entryErrors = getOrderEntryErrors(order)
 
   const handleAddStaff = () => {
     if (newStaffName.trim() && !staffNames.includes(newStaffName.trim().toUpperCase())) {
@@ -305,6 +307,12 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
           />
         </div>
       </div>
+
+      {entryErrors.length > 0 && (
+        <p role="status" className="rounded-xl bg-amber-50 px-4 py-3 text-sm font-medium text-amber-950">
+          Verifică înainte de a continua · {entryErrors.join(' · ')}
+        </p>
+      )}
 
       {/* Tomorrow Alert */}
       {showTomorrowAlert && (
