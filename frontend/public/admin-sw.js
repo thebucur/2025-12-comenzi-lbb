@@ -1,5 +1,5 @@
 // Service worker for admin app
-const CACHE_NAME = 'admin-lbb-v2';
+const CACHE_NAME = 'admin-lbb-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -10,7 +10,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames
-          .filter((cacheName) => cacheName !== CACHE_NAME)
+          .filter((name) => name === 'api-cache' || (name.startsWith('admin-lbb-') && name !== CACHE_NAME))
           .map((cacheName) => caches.delete(cacheName))
       );
     })

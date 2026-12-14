@@ -133,7 +133,6 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
       setQrCodeDataUrl(url)
       setShowQRCode(true)
       setUploadModalType(null)
-      
     } catch (error) {
       console.error('Error generating QR code:', error)
       const msg = error instanceof Error ? error.message : String(error)
