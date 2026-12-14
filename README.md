@@ -52,7 +52,7 @@ The role determines permissions. The location determines which physical stock an
 | Account | Sign in | Christmas operations |
 | --- | --- | --- |
 | ADMIN | `/admin/operatiuni?tab=cozonaci` | Read schedules, balances, production needs, summaries and archived reports. |
-| LABORATORY | `/cozonaci` | Manage production, stock counts, preparation, shipments, reports, handovers and orders. No walk-in sales. |
+| LABORATORY | `/cozonaci` | Manage production, stock counts, preparation, shipments, reports, handovers and orders. Record and reverse walk-in sales against central stock, which cannot go below zero. |
 | STORE | `/cozonaci` | Take orders, handle own pickups, record and reverse own walk-in sales. |
 
 A lab pickup deducts stock on handover. Courier orders deduct it on dispatch. A lab pickup cannot be dispatched, allocated or queued for shop replenishment. An early shop handover still uses shelf stock and needs replenishment.

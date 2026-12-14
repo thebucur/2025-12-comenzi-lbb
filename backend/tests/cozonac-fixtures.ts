@@ -10,7 +10,7 @@ export function cozonacUser(account: string) {
 const locations = [
   { id: 'shop', name: 'CARAIMAN', isDeliveryLocation: true, isProduction: false, canSell: true },
   { id: 'pickup-only', name: 'Ridicare', isDeliveryLocation: true, isProduction: false, canSell: false },
-  { id: 'lab', name: 'LABORATOR', isDeliveryLocation: true, isProduction: true, canSell: false },
+  { id: 'lab', name: 'LABORATOR', isDeliveryLocation: true, isProduction: true, canSell: true },
 ]
 
 type LocationQuery = { where?: { id?: string | { in: string[] } } }

@@ -67,7 +67,7 @@ async function seedDatabase() {
     console.log('✅ Order counter initialized')
 
     await initializeAccounts(prisma)
-    if (!await prisma.location.count({ where: { isDeliveryLocation: true, canSell: true } })) {
+    if (!await prisma.location.count({ where: { isDeliveryLocation: true, isProduction: false, canSell: true } })) {
       console.warn('Nicio cofetărie nu este activă pentru ridicare. Configurează locațiile în Administrare.')
     }
 

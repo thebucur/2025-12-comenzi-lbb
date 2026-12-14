@@ -13,21 +13,22 @@ const primaryButton = 'btn-active min-h-11 rounded-xl px-5 py-3 text-sm font-bol
 const secondaryButton = 'min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-secondary hover:bg-purple-100 disabled:opacity-50'
 const filterField = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 max-w-full text-base'
 
-function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => Promise<void> }) {
+function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () => Promise<void> }) {
   const [productKey, setProductKey] = useState('')
   const [quantity, setQuantity] = useState('1')
   const [working, setWorking] = useState(false)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
   const { ownLocationId, catalog, balances } = data
-  const storeBalances = balances.filter(balance => balance.locationId === ownLocationId)
-  const balanceByProduct = new Map(storeBalances.map(balance => [balance.key, balance]))
-  const products = [...catalog, ...storeBalances.filter(balance => !catalog.some(product => product.key === balance.key))]
-  const hasDeficit = storeBalances.some(balance => balance.quantity < 0)
+  const localBalances = balances.filter(balance => balance.locationId === ownLocationId)
+  const balanceByProduct = new Map(localBalances.map(balance => [balance.key, balance]))
+  const products = [...catalog, ...localBalances.filter(balance => !catalog.some(product => product.key === balance.key))]
+  const hasDeficit = localBalances.some(balance => balance.quantity < 0)
   const selectedProduct = products.find(product => product.key === productKey) ?? products[0]
   const amount = Number(quantity)
   const selectedBalance = selectedProduct && balanceByProduct.get(selectedProduct.key)
-  const canUndo = selectedBalance ? selectedBalance.soldSinceSet !== 0 : false
+  const canUndo = (selectedBalance?.soldSinceSet ?? 0) > 0
+  const saleLimit = data.role === 'LABORATORY' ? Math.min(10000, selectedBalance?.quantity ?? 0) : 10000
   const { save, pending } = useStockRequest()
   const disabled = working || !selectedProduct || !!pending
 
@@ -54,7 +55,7 @@ function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => 
   if (!ownLocationId) return (
     <section className="card-neumorphic space-y-2 p-4 sm:p-6" aria-labelledby="cozonac-stock-title">
       <h2 id="cozonac-stock-title" className="text-xl font-bold">Stoc la liber</h2>
-      <p className="text-sm">Contul tău nu are o cofetărie atribuită.</p>
+      <p className="text-sm">Contul tău nu are o locație atribuită.</p>
     </section>
   )
   const locationName = data.locations.find(location => location.id === ownLocationId)?.name
@@ -92,20 +93,23 @@ function StoreStock({ data, refresh }: { data: CozonacBootstrap; refresh: () => 
           </div>
         </fieldset>
       ) : <p className="text-sm">Niciun sortiment disponibil.</p>}
-      {hasDeficit && <p role="status" className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-800">Stoc cu deficit. Poți continua să înregistrezi vânzări. Laboratorul poate regla stocul după verificare.</p>}
+      {data.role === 'STORE' && hasDeficit && <p role="status" className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-800">Stoc cu deficit. Poți continua să înregistrezi vânzări. Laboratorul poate regla stocul după verificare.</p>}
+      {data.role === 'LABORATORY' && amount > saleLimit && amount <= 10000 && (
+        <p role="status" className="text-sm font-semibold text-amber-900">Stoc insuficient în laborator. Disponibil: {saleLimit}.</p>
+      )}
       <div className="grid items-end gap-3 sm:grid-cols-[auto_1fr]">
         <div className="grid grid-cols-2 gap-2">
-          <button type="button" className={primaryButton} disabled={disabled} onClick={() => void changeStock('sell', 1)}>+1 Vânzare</button>
+          <button type="button" className={primaryButton} disabled={disabled || saleLimit < 1} onClick={() => void changeStock('sell', 1)}>+1 Vânzare</button>
           <button type="button" className={secondaryButton} disabled={disabled || !canUndo} onClick={() => void changeStock('undo', 1)}>−1 Anulează</button>
         </div>
         <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
           event.preventDefault()
-          if (amount <= 10000) void changeStock('sell', amount)
+          if (amount <= saleLimit) void changeStock('sell', amount)
         }}>
           <label className="block w-24 text-sm font-semibold">Cantitate
             <input className={filterField} type="number" inputMode="numeric" min="1" max="10000" step="1" value={quantity} disabled={disabled} onChange={event => setQuantity(event.target.value)} />
           </label>
-          <button type="submit" className={secondaryButton} disabled={disabled || !Number.isSafeInteger(amount) || amount < 1 || amount > 10000}>Înregistrează vânzarea</button>
+          <button type="submit" className={secondaryButton} disabled={disabled || !Number.isSafeInteger(amount) || amount < 1 || amount > saleLimit}>Înregistrează vânzarea</button>
         </form>
       </div>
       {error && <p className="text-sm font-semibold text-red-800" role="alert">{error}</p>}
@@ -390,14 +394,17 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const laboratory = role === 'LABORATORY'
   const store = role === 'STORE'
   const central = admin || laboratory
-  const canCreate = laboratory || store
-  const cakeId = canCreate ? params.get('cake') : null
-  const newOrder = canCreate && (params.get('new') === '1' || !!cakeId)
+  const operator = laboratory || store
+  const cakeId = operator ? params.get('cake') : null
+  const newOrder = operator && (params.get('new') === '1' || !!cakeId)
   const quickProtocol = laboratory && params.get('protocol') === '1' && !newOrder
   const showDispatch = laboratory && !newOrder && !quickProtocol && hash === '#cozonac-dispatch'
 
   useEffect(() => {
-    if (showDispatch) document.getElementById('cozonac-dispatch')?.scrollIntoView()
+    if (!showDispatch) return
+    setStaffView('orders')
+    const frame = requestAnimationFrame(() => document.getElementById('cozonac-dispatch')?.scrollIntoView())
+    return () => cancelAnimationFrame(frame)
   }, [showDispatch])
 
   useEffect(() => {
@@ -439,7 +446,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
 
   function saved(order: CozonacOrder) {
     setStatus(`Comanda #${order.number}C a fost salvată.`)
-    if (store) setStaffView('orders')
+    setStaffView('orders')
     if (!from || !to || order.pickupDay < from || order.pickupDay > to) {
       setFrom(order.pickupDay)
       setTo(shiftDay(order.pickupDay, 6))
@@ -472,7 +479,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           {laboratory && !newOrder && !quickProtocol && (
             <Link className={`${secondaryButton} inline-flex items-center`} to="/cozonaci?protocol=1">Comenzi protocol rapide</Link>
           )}
-          {canCreate && !newOrder && !quickProtocol && (
+          {operator && !newOrder && !quickProtocol && (
             <button ref={createButton} type="button" className={primaryButton} onClick={() => {
               setStatus('')
               formMode(true)
@@ -526,16 +533,16 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
 
       {data && !newOrder && !quickProtocol && (
         <>
-          {store && <>
+          {operator && <>
             <nav className="grid grid-cols-2 gap-2 sm:flex" aria-label="Secțiuni cozonaci">
               <button type="button" aria-pressed={staffView === 'orders'} aria-controls="cozonac-orders-panel"
                 className={staffView === 'orders' ? primaryButton : secondaryButton} onClick={() => setStaffView('orders')}>Comenzi</button>
               <button type="button" aria-pressed={staffView === 'stock'} aria-controls="cozonac-stock-panel"
                 className={staffView === 'stock' ? primaryButton : secondaryButton} onClick={() => setStaffView('stock')}>Stoc la liber</button>
             </nav>
-            <div id="cozonac-stock-panel" hidden={staffView !== 'stock'}><StoreStock data={data} refresh={refresh} /></div>
+            <div id="cozonac-stock-panel" hidden={staffView !== 'stock'}><WalkInSales data={data} refresh={refresh} /></div>
           </>}
-          <section id="cozonac-orders-panel" hidden={store && staffView !== 'orders'} className="card-neumorphic space-y-4 p-4 sm:p-6"
+          <section id="cozonac-orders-panel" hidden={operator && staffView !== 'orders'} className="card-neumorphic space-y-4 p-4 sm:p-6"
             aria-label={central ? 'Filtre și detalii cozonaci' : undefined} aria-labelledby={central ? undefined : 'cozonac-orders-title'}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               {central && !invalidRange && <div>
@@ -611,7 +618,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </section>
         </>
       )}
-      {central && data && <div hidden={newOrder || quickProtocol || invalidRange}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} from={from} to={to} locationId={locationId} /></div>}
+      {central && data && <div hidden={newOrder || quickProtocol || invalidRange || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} from={from} to={to} locationId={locationId} /></div>}
     </Surface>
   )
 }

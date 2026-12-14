@@ -96,7 +96,7 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
     newBalance: deriveCozonacBalance(existing.get(item.key) ?? { quantity: 0, soldSinceSet: 0 }, change, item.quantity, item.name),
   }))
   if (locationId === COZONAC_LAB.id && changes.some(row => row.newBalance.quantity < 0)) {
-    throw new CozonacOperationError(409, 'Stoc insuficient în laborator pentru această predare.')
+    throw new CozonacOperationError(409, 'Stoc insuficient în laborator.')
   }
   const balances = []
   for (const { item, newBalance } of changes) {
@@ -310,10 +310,13 @@ router.post('/stock', operation(async (req, actor) => {
   }
   if (kind === 'set' || kind === 'produce') laboratoryOnly(actor)
   const sale = kind === 'sell' || kind === 'undo'
-  if (sale && (actor.role !== 'STORE' || actor.locationId !== locationId)) {
-    throw new CozonacOperationError(403, 'Vânzările se înregistrează doar din contul cofetăriei tale.')
+  if (sale) {
+    const allowed = locationId === COZONAC_LAB.id
+      ? isLaboratory(actor)
+      : actor.role === 'STORE' && actor.locationId === locationId
+    if (!allowed) throw new CozonacOperationError(403, 'Vânzările se înregistrează doar din contul locației proprii.')
   }
-  if ((locationId === COZONAC_LAB.id && (kind === 'sell' || kind === 'undo')) || (locationId !== COZONAC_LAB.id && kind === 'produce')) {
+  if (kind === 'produce' && locationId !== COZONAC_LAB.id) {
     throw new CozonacOperationError(400, 'Operațiunea nu este disponibilă pentru locația selectată.')
   }
   const rawItems: unknown = req.body?.items

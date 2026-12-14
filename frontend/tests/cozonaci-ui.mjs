@@ -55,7 +55,7 @@ async function dashboard(t, role, query = '') {
     }))
     return route.fulfill({ json: {
       admin, role, ownLocationId, locations, orders, catalog: [product], freeShipments: [], version: 'v1',
-      balances: locations.map(({ id }, i) => ({ ...product, locationId: id, quantity: 12 + i })),
+      balances: locations.map(({ id }, i) => ({ ...product, locationId: id, quantity: 12 + i, soldSinceSet: 1 })),
     } })
   })
   await page.goto('https://cozonaci.test/' + (admin ? 'admin' : 'cozonaci') + query)
@@ -141,6 +141,27 @@ test('lab sets shop stock, adds central production and can access read-only hist
   await page.getByText('Nicio actualizare înregistrată.').waitFor()
   await page.getByText('Rapoarte', { exact: true }).click()
   await page.getByText('Nu sunt documente în arhivă.').waitFor()
+  assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
+})
+
+test('lab sells and reverses only against central stock, even with a shop selected', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY')
+  await page.getByText('Filtre', { exact: true }).click()
+  await page.locator('#cozonac-schedule-filters select').selectOption('shop')
+  await page.getByRole('button', { name: 'Stoc la liber' }).click()
+  const stock = page.locator('#cozonac-stock-panel')
+  assert.match(await stock.innerText(), /LABORATOR/)
+  assert.doesNotMatch(await stock.innerText(), /NORD/)
+  await stock.getByLabel('Cantitate').fill('13')
+  assert.equal(await stock.getByText('Înregistrează vânzarea').isDisabled(), true)
+  for (const name of ['+1 Vânzare', '−1 Anulează']) {
+    await Promise.all([
+      page.waitForRequest(req => req.url().includes('bootstrap')),
+      stock.getByRole('button', { name }).click(),
+    ])
+  }
+  assert.deepEqual(requests.filter(req => req.path.endsWith('/stock')).map(({ body }) =>
+    [body.locationId, body.kind]), [['lab', 'sell'], ['lab', 'undo']])
   assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
 })
 

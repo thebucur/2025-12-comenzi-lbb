@@ -69,7 +69,10 @@ test('a lost stock response is replayed once, even after another sale changes th
       assert.equal((await request({ ...sale, kind }, account)).status, 403)
     }
     const central = { ...sale, locationId: 'lab', kind, requestId: 'central-' + kind }
-    assert.equal((await request(central, 'laboratory')).status, 403)
+    for (const account of ['admin', 'shop', 'lab']) {
+      assert.equal((await request(central, account)).status, 403)
+    }
+    assert.equal((await request(central, 'laboratory')).status, 409)
     const disabled = { ...sale, locationId: 'pickup-only', kind, requestId: 'disabled-' + kind }
     assert.equal((await request(disabled, 'pickup-only')).status, 403)
   }

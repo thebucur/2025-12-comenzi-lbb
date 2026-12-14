@@ -81,8 +81,9 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   const production = { locationId: 'lab', requestId: randomUUID(), kind: 'produce', items: [{ ...product, quantity: 4 }] }
   for (const token of [admin, store]) assert.equal((await call('/stock', token, production)).status, 403)
   for (const kind of ['sell', 'undo']) {
-    const result = await call('/stock', lab, { ...production, kind, requestId: randomUUID() })
-    assert.equal(result.status, 403)
+    const payload = { ...production, kind, requestId: randomUUID() }
+    for (const token of [admin, store]) assert.equal((await call('/stock', token, payload)).status, 403)
+    assert.equal((await call('/stock', lab, payload)).status, 409)
   }
   const balance = () => prisma.cozonacBalance.findUniqueOrThrow({ where: { locationId_key: { locationId: 'lab', key: product.key } } })
   const direct = await call('/orders', lab, central)
@@ -97,6 +98,16 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   assert.equal((await prisma.cozonacOrder.findUniqueOrThrow({ where: { id } })).deliveredAt, null)
   assert.equal((await call('/stock', lab, production)).status, 200)
   assert.equal((await balance()).quantity, 4)
+  const labSale = { ...production, kind: 'sell', requestId: randomUUID() }
+  const lastUnits = await Promise.all([labSale, { ...labSale, requestId: randomUUID() }].map(body => call('/stock', lab, body)))
+  assert.deepEqual(lastUnits.map(res => res.status).sort(), [200, 409])
+  assert.equal((await balance()).quantity, 0)
+  assert.equal((await balance()).soldSinceSet, 4)
+  const undo = { ...labSale, kind: 'undo', requestId: randomUUID() }
+  assert.equal((await call('/stock', lab, undo)).status, 200)
+  assert.equal((await call('/stock', lab, undo)).status, 200)
+  assert.equal((await balance()).quantity, 4)
+  assert.equal((await balance()).soldSinceSet, 0)
   const handovers = await Promise.all([call('/deliver', lab, { id }), call('/deliver', lab, { id })])
   assert.deepEqual(handovers.map(result => result.status), [200, 200])
   const handedOver = await handovers[0].json()
