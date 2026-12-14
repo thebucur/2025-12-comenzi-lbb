@@ -26,7 +26,7 @@ export default function CakeExtraDetails({ details }: { details?: CakeDetails | 
         {decoration.observations && <div><dt className="font-semibold">Observații</dt><dd className="whitespace-pre-wrap">{decoration.observations}</dd></div>}
       </> : <div><dt className="sr-only">Detalii decor</dt><dd>Nespecificat</dd></div>}
       {delivery && <div>
-        <dt className="font-semibold">{delivery.deliveryMethod === 'livrare' ? 'Livrare la adresă' : 'Ridicare din cofetărie'}</dt>
+        <dt className="font-semibold">{delivery.deliveryMethod === 'livrare' ? 'Livrare la adresă' : 'Ridicare'}</dt>
         <dd>{[delivery.location || delivery.address, formatBucharestDate(delivery.pickupDate), delivery.pickupTime].filter(Boolean).join(' · ')}</dd>
       </div>}
       </dl>

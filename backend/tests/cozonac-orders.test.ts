@@ -72,10 +72,13 @@ test('bulk validation reports the one-based row for invalid or duplicate input',
   assert.throws(() => parseBulkCozonacOrders({ orders: Array(101).fill(validOrder) }))
 })
 
-test('courier delivery requires the laboratory and a delivery address', () => {
+test('the laboratory supports direct pickup and courier delivery, which requires an address', () => {
   assert.throws(() => parseCozonacOrder({ ...validOrder, method: 'delivery', address: 'Str. Test 1' }))
   assert.throws(() => parseCozonacOrder({ ...validOrder, locationId: 'lab', method: 'delivery' }))
-  assert.throws(() => parseCozonacOrder({ ...validOrder, locationId: 'lab' }))
+  const pickup = parseCozonacOrder({ ...validOrder, locationId: 'lab' })
+  assert.equal(pickup.locationId, 'lab')
+  assert.equal(pickup.method, 'pickup')
+  assert.equal(pickup.address, null)
   assert.equal(parseCozonacOrder({ ...validOrder, locationId: 'lab', method: 'delivery', address: 'Str. Test 1' }).address, 'Str. Test 1')
 })
 

@@ -12,15 +12,14 @@ const InventoryView = lazy(() => import('./components/admin/InventoryView'))
 const OperationsDashboard = lazy(() => import('./components/admin/OperationsDashboard'))
 
 function AdminApp() {
-  const [token, setToken] = useState(() => localStorage.getItem('adminOrderEditToken'))
+  const [token, setToken] = useState(() => sessionToken(true))
   const [verifiedToken, setVerifiedToken] = useState<string | null>(null)
   const [validationFailed, setValidationFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     const syncSession = () => {
-      setValidationFailed(false)
-      setToken(localStorage.getItem('adminOrderEditToken'))
+      setToken(sessionToken(true))
     }
 
     window.addEventListener('storage', syncSession)
@@ -32,6 +31,8 @@ function AdminApp() {
   }, [])
 
   useEffect(() => {
+    setValidationFailed(false)
+    setVerifiedToken(null)
     if (!token) return
 
     const controller = new AbortController()
@@ -72,7 +73,7 @@ function AdminApp() {
     )
   }
 
-  const requireAdmin = (element: JSX.Element) => allowed ? element : <Navigate to="/" replace />
+  const requireAdmin = (element: JSX.Element) => allowed ? element : <AdminLogin />
 
   return (
     <Router basename="/admin">

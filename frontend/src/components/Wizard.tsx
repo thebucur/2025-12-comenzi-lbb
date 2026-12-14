@@ -1,6 +1,6 @@
-import { currentUsername } from '../services/session'
+import { currentUser } from '../services/session'
 import { useState, useEffect, useRef } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import ProgressStepper from './ProgressStepper'
 import Screen1Ridicare from './screens/Screen1Ridicare'
 import Screen2Sortiment from './screens/Screen2Sortiment'
@@ -30,9 +30,8 @@ function Wizard({ onLogout }: WizardProps) {
     ? Boolean(selectedAdditionalCake.details?.decoration?.coating && selectedAdditionalCake.details.decoration.decorType)
     : validateStep(step)
   const reviewActionLabel = currentStep === 2 && requestedCake && !orderStepIsValid(3) ? 'Continuă la decor' : 'GATA!'
-  const username = currentUsername()
-  const isLocalTest = import.meta.env.DEV && window.location.hostname === '127.0.0.1' &&
-    (username === 'TEST-LOCAL' || sessionStorage.getItem('lbbLocalTestUser') === username && Boolean(username))
+  const user = currentUser()
+  const username = user?.username
   const [showResetModal, setShowResetModal] = useState(false)
   const topSectionRef = useRef<HTMLDivElement>(null)
 
@@ -144,11 +143,11 @@ function Wizard({ onLogout }: WizardProps) {
       
       <div ref={topSectionRef} className="container mx-auto px-4 py-8 relative z-10">
         <nav aria-label="Comenzi și dashboard" className="mb-5 flex flex-wrap gap-2">
-          <button type="button" className="btn-neumorphic rounded-xl px-4 py-3 text-sm font-bold text-secondary" onClick={() => navigate('/cozonaci')}>Dashboard</button>
-          {(username?.toLowerCase() === 'admin' || isLocalTest) && (
-            <a href="/admin/operatiuni?tab=cozonaci#cozonac-dispatch" className="btn-neumorphic rounded-xl px-4 py-3 text-sm font-bold text-secondary">
-              {isLocalTest ? 'Dashboard admin de test' : 'Dashboard admin'}
-            </a>
+          <Link className="btn-neumorphic rounded-xl px-4 py-3 text-sm font-bold text-secondary" to="/cozonaci">Dashboard cozonaci</Link>
+          {user?.role === 'LABORATORY' && (
+            <Link to="/cozonaci?protocol=1" className="btn-neumorphic rounded-xl px-4 py-3 text-sm font-bold text-secondary">
+              Comenzi protocol rapide
+            </Link>
           )}
         </nav>
         {!onOrderMenu && <ProgressStepper

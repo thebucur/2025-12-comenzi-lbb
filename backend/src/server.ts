@@ -3,14 +3,14 @@ import cors from 'cors'
 import dotenv from 'dotenv'
 import path from 'path'
 import { PrismaClient } from '@prisma/client'
-import { initializeAdmin } from './services/initial-admin'
+import { initializeAccounts } from './services/initial-admin'
 import { checkPrivateFile, privateFiles } from './middleware/private-files'
 import prisma from './lib/prisma'
 import ordersRoutes from './routes/orders.routes'
 import cozonacOrdersRoutes from './routes/cozonac-orders.routes'
 import cozonacOperationsRoutes from './routes/cozonac-operations.routes'
 import cozonacReportsRoutes from './routes/cozonac-reports.routes'
-import { authenticateOrderEditor } from './middleware/order-edit-session'
+import { authenticateOrderEditor, requireOperator } from './middleware/order-edit-session'
 import uploadRoutes from './routes/upload.routes'
 import reportsRoutes from './routes/reports.routes'
 import adminRoutes from './routes/admin.routes'
@@ -66,8 +66,8 @@ async function seedDatabase() {
     })
     console.log('✅ Order counter initialized')
 
-    await initializeAdmin(prisma)
-    if (!await prisma.user.count({ where: { isDeliveryLocation: true } })) {
+    await initializeAccounts(prisma)
+    if (!await prisma.location.count({ where: { isDeliveryLocation: true, canSell: true } })) {
       console.warn('Nicio cofetărie nu este activă pentru ridicare. Configurează locațiile în Administrare.')
     }
 
@@ -277,7 +277,7 @@ app.use('/api/auth', authRoutes)
 app.use('/api/config', configRoutes)
 app.use('/api/inventory', inventoryRoutes)
 app.use('/api/inventory-products', inventoryProductsRoutes)
-app.use('/api/ai', authenticateOrderEditor, aiRoutes)
+app.use('/api/ai', authenticateOrderEditor, requireOperator, aiRoutes)
 
 app.get('/', (_req, res) => res.json({ message: 'Cake Ordering API' }))
 

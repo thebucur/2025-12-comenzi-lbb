@@ -64,12 +64,12 @@ export function useCozonacBootstrap(admin: boolean, from: string, to: string) {
 }
 
 // An ambiguous response must be resolved with the original payload, even if polling has changed the balance.
-export function useStockRequest(admin = false) {
+export function useStockRequest() {
   const [pending, setPending] = useState<ReturnType<typeof stockRequest>>()
   async function save(change: StockChange) {
     const operation = stockRequest(change, pending)
     try {
-      await api.post('/cozonaci/stock', operation, orderEditAuthorization(admin))
+      await api.post('/cozonaci/stock', operation, orderEditAuthorization())
       setPending(undefined)
     } catch (error) {
       const status = isAxiosError(error) ? error.response?.status : undefined
@@ -80,8 +80,8 @@ export function useStockRequest(admin = false) {
   return { save, pending }
 }
 
-export async function openPdf(path: string, payload?: object) {
-  const config = { ...orderEditAuthorization(true), responseType: 'blob' as const }
+export async function openPdf(path: string, admin: boolean, payload?: object) {
+  const config = { ...orderEditAuthorization(admin), responseType: 'blob' as const }
   const { data } = payload ? await api.post<Blob>(path, payload, config) : await api.get<Blob>(path, config)
   const url = URL.createObjectURL(data)
   const key = path.split('/').at(-1)?.slice(0, 8)
@@ -98,7 +98,7 @@ export function downloadPdf(url: string, filename: string) {
   link.click()
 }
 
-export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/archive', filter: string) {
+export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/archive', filter: string, admin: boolean) {
   const [rows, setRows] = useState<T[]>([])
   const [next, setNext] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -113,7 +113,7 @@ export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/arch
     try {
       const inventory = resource === 'inventory-history'
       const { data } = await api.get<{ movements: T[]; reports: T[]; next: string | null }>(`/cozonaci/${resource}`, {
-        ...orderEditAuthorization(true), signal: controller.signal,
+        ...orderEditAuthorization(admin), signal: controller.signal,
         params: inventory ? { locationId: filter, after } : { type: filter, after },
       })
       if (controller.signal.aborted) return
@@ -125,7 +125,7 @@ export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/arch
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [resource, filter])
+  }, [resource, filter, admin])
   useEffect(() => {
     void load()
     return () => request.current?.abort()

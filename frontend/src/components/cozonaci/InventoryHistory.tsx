@@ -4,8 +4,8 @@ import { button, timestamp } from './adminStyles'
 import { downloadPdf, usePagedHistory } from './cozonacApi'
 import type { CozonacMovement } from './types'
 
-export default function InventoryHistory({ locationId }: { locationId: string }) {
-  const { rows, next, loading, load, error: loadError } = usePagedHistory<CozonacMovement>('inventory-history', locationId)
+export default function InventoryHistory({ admin, locationId }: { admin: boolean; locationId: string }) {
+  const { rows, next, loading, load, error: loadError } = usePagedHistory<CozonacMovement>('inventory-history', locationId, admin)
   const [error, setError] = useState('')
   const [openingId, setOpeningId] = useState<string>()
   async function inventoryPdf(movement: CozonacMovement, preview: boolean) {
@@ -15,7 +15,7 @@ export default function InventoryHistory({ locationId }: { locationId: string })
     setError('')
     try {
       const { data: file, headers } = await api.get<Blob>(`/cozonaci/reports/inventory/${encodeURIComponent(movement.id)}`, {
-        ...orderEditAuthorization(true), responseType: 'blob',
+        ...orderEditAuthorization(admin), responseType: 'blob',
       })
       const filename = /filename="([^"]+)"/i.exec(String(headers['content-disposition'] ?? ''))?.[1] ?? 'istoric-inventar.pdf'
       const url = URL.createObjectURL(file)

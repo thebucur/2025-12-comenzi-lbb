@@ -8,7 +8,8 @@ const InventoryHistory = lazy(() => import('./InventoryHistory'))
 const formatItems = (items: CozonacItem[]) => items.map(item => `${item.quantity} × ${item.name}`).join(' · ')
 const normalizeProductName = (name: string) => name.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
 
-export default function CozonacInventory({ sites, products, balances, refresh }: {
+export default function CozonacInventory({ admin, sites, products, balances, refresh }: {
+  admin: boolean
   sites: CozonacLocation[]
   products: CozonacProduct[]
   balances: CozonacBalance[]
@@ -23,7 +24,7 @@ export default function CozonacInventory({ sites, products, balances, refresh }:
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
-  const { save, pending } = useStockRequest(true)
+  const { save, pending } = useStockRequest()
   const currentStock = balances.filter(stock => stock.locationId === stockLocation)
   const customName = customStock?.name.trim() ?? ''
   const customQuantity = Number(customStock?.quantity)
@@ -40,6 +41,7 @@ export default function CozonacInventory({ sites, products, balances, refresh }:
   const inventoryItems = stockItems(products, adjustments, stockAction === 'set')
 
   async function submit() {
+    if (admin) return
     setBusy(true)
     setMessage('')
     setError('')
@@ -59,26 +61,24 @@ export default function CozonacInventory({ sites, products, balances, refresh }:
   }
 
   return <>
+    <ul className="space-y-2 py-2 text-sm">
+      {sites.map(site => {
+        const rows = balances.filter(stock => stock.locationId === site.id && stock.quantity !== 0)
+        return <li key={site.id}><strong>{site.name}</strong> · {rows.length ? formatItems(rows) : '0 disponibile'}</li>
+      })}
+    </ul>
     <fieldset className="min-w-0 space-y-3" disabled={busy || !!pending}>
-      <details>
-        <summary className="cursor-pointer py-2 font-semibold text-secondary">Stocul la liber din cofetării</summary>
-        <ul className="space-y-2 py-2 text-sm">
-          {sites.filter(site => site.id !== 'lab').map(site => {
-            const rows = balances.filter(stock => stock.locationId === site.id && stock.quantity !== 0)
-            return <li key={site.id}><strong>{site.name}</strong> · {rows.length ? formatItems(rows) : '0 disponibile'}</li>
-          })}
-        </ul>
-      </details>
       <div className="grid gap-3 sm:grid-cols-2">
-        <label className="text-sm font-bold">Locație<select className={input} value={stockLocation} onChange={event => {
+        <label className="text-sm font-bold">{admin ? 'Istoric pentru locația' : 'Locație'}<select className={input} value={stockLocation} onChange={event => {
           setStockLocation(event.target.value); setStockAction('set'); setAdjustments({}); setCustomStock(undefined)
         }}>
           {sites.map(site => <option key={site.id} value={site.id}>{site.name}</option>)}
         </select></label>
-        <label className="text-sm font-bold">Operațiune<select className={input} value={stockAction} onChange={event => { setStockAction(event.target.value as 'set' | 'produce'); setAdjustments({}) }}>
+        {!admin && <label className="text-sm font-bold">Operațiune<select className={input} value={stockAction} onChange={event => { setStockAction(event.target.value as 'set' | 'produce'); setAdjustments({}) }}>
           <option value="set">Setează stocul fizic</option>{stockLocation === 'lab' && <option value="produce">Adaugă producție</option>}
-        </select></label>
+        </select></label>}
       </div>
+      {!admin && <>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {products.map(product => <label key={product.key} className="text-sm font-semibold">{product.name} <span className="font-normal">({currentStock.find(row => row.key === product.key)?.quantity ?? 0})</span><input className={input} type="number" min="0" step="1" value={adjustments[product.key] ?? ''} onChange={event => setAdjustments({ ...adjustments, [product.key]: event.target.value })} /></label>)}
       </div>
@@ -110,17 +110,18 @@ export default function CozonacInventory({ sites, products, balances, refresh }:
         <button type="button" className={button} disabled={busy} onClick={() => setCustomStock(undefined)}>Anulează sortimentul</button>
       </fieldset> : <button type="button" className={button} disabled={busy}
         onClick={() => setCustomStock({ name: '', size: 'large', quantity: '' })}>Adaugă sortiment manual</button>}
+      </>}
     </fieldset>
     {message && <p role="status" className="text-sm font-bold text-emerald-900">{message}</p>}
     {error && <p role="alert" className="text-sm font-bold text-red-800">{error}</p>}
-    <button type="button" className={primary} disabled={busy || (!pending && (customStock ? !customItem : !inventoryItems.length))}
-      onClick={() => void submit()}>{pending ? 'Reîncearcă aceeași operație' : 'Actualizează inventarul'}</button>
+    {!admin && <button type="button" className={primary} disabled={busy || (!pending && (customStock ? !customItem : !inventoryItems.length))}
+      onClick={() => void submit()}>{pending ? 'Reîncearcă aceeași operație' : 'Actualizează inventarul'}</button>}
     <details onToggle={event => {
       if (event.currentTarget === event.target) setHistoryOpen(event.currentTarget.open)
     }}>
       <summary className="cursor-pointer py-2 font-semibold text-secondary">Istoric inventar</summary>
       {historyOpen && <Suspense fallback={<p role="status">Se încarcă istoricul…</p>}>
-        <InventoryHistory key={stockLocation + revision} locationId={stockLocation} />
+        <InventoryHistory admin={admin} key={stockLocation + revision} locationId={stockLocation} />
       </Suspense>}
     </details>
   </>

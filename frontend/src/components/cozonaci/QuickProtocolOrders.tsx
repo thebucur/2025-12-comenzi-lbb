@@ -45,7 +45,6 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState<CozonacOrder[]>([])
-  const shops = data.locations.filter(location => location.id !== 'lab')
 
   function patch(id: string, change: Partial<Draft>) {
     setDrafts(current => current.map(draft => draft.requestId === id ? { ...draft, ...change } : draft))
@@ -75,7 +74,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
     }))
     const invalidIndex = orders.findIndex(order => !order.clientName || !order.pickupDay ||
       (order.method === 'delivery' && (!order.address || !order.phone)) ||
-      (order.method === 'pickup' && !shops.some(shop => shop.id === order.locationId)) ||
+      (order.method === 'pickup' && !data.locations.some(location => location.id === order.locationId)) ||
       !order.items.length || order.items.some(item => !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > 10000))
     if (invalidIndex !== -1) {
       const order = orders[invalidIndex]
@@ -85,7 +84,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
     }
     setSaving(true)
     try {
-      const { data: result } = await api.post<{ orders: CozonacOrder[] }>('/cozonaci/orders/bulk', { orders }, orderEditAuthorization(true))
+      const { data: result } = await api.post<{ orders: CozonacOrder[] }>('/cozonaci/orders/bulk', { orders }, orderEditAuthorization())
       setSaved(result.orders)
       setDrafts([emptyDraft(drafts.at(-1))])
       await refresh()
@@ -116,7 +115,7 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
               <button type="button" aria-pressed={draft.method === 'delivery'} className={draft.method === 'delivery' ? primary : secondary}
                 onClick={() => patch(draft.requestId, { method: 'delivery' })}>Livrare · Laborator</button>
               <button type="button" aria-pressed={draft.method === 'pickup'} className={draft.method === 'pickup' ? primary : secondary}
-                onClick={() => patch(draft.requestId, { method: 'pickup', locationId: draft.locationId === 'lab' ? shops.length === 1 ? shops[0].id : '' : draft.locationId })}>Ridicare</button>
+                onClick={() => patch(draft.requestId, { method: 'pickup' })}>Ridicare</button>
               {drafts.length > 1 && <button type="button" className="px-3 py-2 text-sm font-semibold text-red-800 underline" onClick={() => setDrafts(current => current.filter(row => row.requestId !== draft.requestId))}>Elimină rândul</button>}
             </div>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -124,8 +123,8 @@ export default function QuickProtocolOrders({ data, initialDay, onClose, refresh
               <label className="text-sm font-semibold">Telefon{draft.method === 'pickup' && ' (opțional)'}<input className={field} maxLength={120} type="tel" value={draft.phone} onChange={event => patch(draft.requestId, { phone: event.target.value })} /></label>
               {draft.method === 'delivery'
                 ? <label className="text-sm font-semibold sm:col-span-2">Adresă de livrare<input className={field} maxLength={500} value={draft.address} onChange={event => patch(draft.requestId, { address: event.target.value })} /></label>
-                : <label className="text-sm font-semibold sm:col-span-2">Cofetăria<select aria-label="Cofetăria" className={field} value={draft.locationId} onChange={event => patch(draft.requestId, { locationId: event.target.value })}>
-                    <option value="">Alege cofetăria</option>{shops.map(shop => <option key={shop.id} value={shop.id}>{shop.name}</option>)}
+                : <label className="text-sm font-semibold sm:col-span-2">Locație ridicare<select aria-label="Locație ridicare" className={field} value={draft.locationId} onChange={event => patch(draft.requestId, { locationId: event.target.value })}>
+                    <option value="">Alege locația</option>{data.locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
                   </select></label>}
             </div>
             <details>

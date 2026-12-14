@@ -24,7 +24,7 @@ export function CakeDeliveryFields({ draft, onChange, minDate }: {
       <select className={fieldStyle} value={draft.deliveryMethod} onChange={event => onChange({
         ...draft, deliveryMethod: event.target.value as DeliveryMethod, address: null, location: null,
       })}>
-        <option value="ridicare">Ridicare din cofetărie</option>
+        <option value="ridicare">Ridicare din cofetărie sau laborator</option>
         <option value="livrare">Livrare la adresă</option>
       </select>
     </label>

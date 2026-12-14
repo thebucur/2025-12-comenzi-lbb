@@ -4,7 +4,7 @@ import axios from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
 import type { CozonacAdminPanelProps, CozonacItem, CozonacOrder } from './types'
 import {
-  deliveryDraft, dispatchSchedule, MAX_DISPATCH_ORDERS, productionPlan, requestId as createRequestId,
+  deliveryDraft, dispatchSchedule, isLabPickup, MAX_DISPATCH_ORDERS, productionPlan, requestId as createRequestId,
   stockItems, sumItems, type Group,
 } from './schedule'
 import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
@@ -13,7 +13,6 @@ import CozonacInventory from './CozonacInventory'
 import { getTodayString } from '../../utils/date'
 
 const CozonacReports = lazy(() => import('./CozonacReports'))
-const auth = () => orderEditAuthorization(true)
 const formatItems = (items: CozonacItem[]) => items.map(item => `${item.quantity} × ${item.name}`).join(' · ')
 const count = (items: CozonacItem[]) => items.reduce((total, item) => total + item.quantity, 0)
 const title = (number: number) => `#${number}C`
@@ -34,7 +33,7 @@ export function ShippingStatus({ order }: { order: CozonacOrder }) {
   return <span className={`${pill} ${stage.color}`}>{stage.label}</span>
 }
 
-export default function CozonacAdminPanel({ data, refresh, from, to, locationId }: CozonacAdminPanelProps) {
+export default function CozonacAdminPanel({ admin, data, refresh, from, to, locationId }: CozonacAdminPanelProps) {
   const { hash } = useLocation()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -57,14 +56,14 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
     if (hash === '#cozonac-dispatch') setDispatchOpen(true)
   }, [hash])
 
-  const sites = [{ id: 'lab', name: 'Laborator' }, ...data.locations.filter(site => site.id !== 'lab')]
+  const sites = data.locations
   const stores = sites.filter(site => site.id !== 'lab')
   const { products, productsByKey, demand, lab, deficits } = useMemo(
     () => productionPlan(data.catalog, data.orders, data.balances), [data],
   )
   const today = getTodayString()
   const { groups, hoursByDay, schedulesByLocation } = useMemo(
-    () => dispatchSchedule(data.orders, locationId, today), [data.orders, locationId, today],
+    () => dispatchSchedule(admin ? [] : data.orders, locationId, today), [admin, data.orders, locationId, today],
   )
   const freeSite = stores.find(site => site.id === freeDestination)
   const freeProduct = productsByKey.get(freeProductKey)
@@ -99,7 +98,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
     setGeneratedSheets(created)
     await refresh()
     if (created.length === 1) {
-      try { await openPdf(`/cozonaci/reports/delivery/${created[0].id}`) }
+      try { await openPdf(`/cozonaci/reports/delivery/${created[0].id}`, admin) }
       catch { failures.push('Fișa a fost salvată. O poți descărca mai jos.') }
     }
     if (failures.length) setGroupFeedback({ id: 'delivery', error: failures.join(' ') })
@@ -147,31 +146,32 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
     const fingerprint = JSON.stringify([path, payload])
     const requestId = requestKeys.current.get(fingerprint) ?? createRequestId()
     requestKeys.current.set(fingerprint, requestId)
-    const { data: result } = await api.post<{ id: string }>(`/cozonaci/${path}`, { ...payload, requestId }, auth())
+    const { data: result } = await api.post<{ id: string }>(`/cozonaci/${path}`, { ...payload, requestId }, orderEditAuthorization())
     requestKeys.current.delete(fingerprint)
     return result
   }
 
   async function setPrepared(ids: string[], prepared: boolean) {
-    await api.post('/cozonaci/prepared', { ids, prepared }, auth())
+    await api.post('/cozonaci/prepared', { ids, prepared }, orderEditAuthorization())
     await refresh()
   }
 
   async function setShipped(group: Group, shipped: boolean) {
+    if (group.orders.some(isLabPickup)) return
     const orders = group.orders.filter(order => Boolean(order.sentAt) !== shipped)
     const ids = orders.map(order => order.id).sort()
     if (shipped) {
       await postWithRequestId('dispatch', { ids, locationId: group.locationId, freeItems: [] })
       selectDeliveryOrders(orders, true)
     } else {
-      await api.post('/cozonaci/unship', { ids }, auth())
+      await api.post('/cozonaci/unship', { ids }, orderEditAuthorization())
       selectDeliveryOrders(orders, false, false)
     }
     await refresh()
   }
 
   async function send(allocate: boolean) {
-    if (!active) return
+    if (!active || active.orders.some(isLabPickup)) return
     const path = allocate ? 'allocate' : 'dispatch'
     const freeItems = allocate ? [] : stockItems(products, free)
     const ids = preparedOrders.map(order => order.id).sort()
@@ -199,6 +199,8 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
   }
 
   function renderGroup(group: Group, label: string, byLocation = false) {
+    const direct = isLabPickup(group.orders[0])
+    if (group.locationId === 'lab') label += direct ? ' · Ridicare din laborator' : ' · Curier'
     if (group.batch) label += ` · ${group.batch} · ${group.orders.length} ${group.orders.length === 1 ? 'comandă' : 'comenzi'}`
     const expanded = groupId === group.id
     const pending = group.orders.filter(order => !order.sentAt)
@@ -211,13 +213,13 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
     const contents = sumItems((byLocation && pending.length ? pending : group.orders).flatMap(order => order.items))
     const detailsId = `detalii-expediere-${group.id}`
 
-    return <div key={group.id} role="group" aria-label={`Expediere ${label}`} className="space-y-2 rounded-xl border border-secondary/15 bg-white px-3 py-2">
+    return <div key={group.id} role="group" aria-label={`${direct ? 'Pregătire' : 'Expediere'} ${label}`} className="space-y-2 rounded-xl border border-secondary/15 bg-white px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-x-4">
         <button type="button" className="min-h-11 flex-1 text-left text-sm font-bold text-secondary" aria-expanded={expanded}
           aria-controls={detailsId} onClick={() => chooseGroup(group)}>
           {label}
           <span className="ml-2 font-normal">{formatItems(contents)}</span>
-          {byLocation && <span className="ml-2 text-xs text-secondary/80">{pending.length ? 'De trimis' : 'Toate trimise'}</span>}
+          {byLocation && !direct && <span className="ml-2 text-xs text-secondary/80">{pending.length ? 'De trimis' : 'Toate trimise'}</span>}
         </button>
         <div className="flex flex-wrap items-center gap-x-4">
           <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
@@ -229,17 +231,17 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
               }} />
             Pregătit
           </label>
-          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+          {!direct && <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input type="checkbox" className="size-4 accent-purple-700" checked={allShipped} disabled={busy}
               ref={node => { if (node) node.indeterminate = partlyShipped }}
               onChange={() => void action(() => setShipped(group, !allShipped), undefined, group.id)} />
             Trimis
-          </label>
-          {partlyShipped && <button type="button" className="min-h-11 text-sm font-semibold text-purple-800 underline" disabled={busy}
+          </label>}
+          {!direct && partlyShipped && <button type="button" className="min-h-11 text-sm font-semibold text-purple-800 underline" disabled={busy}
             onClick={() => void action(() => setShipped(group, false), undefined, group.id)}>Retrage trimiterea</button>}
         </div>
       </div>
-      {deliverySelectionButton(group.orders)}
+      {!direct && deliverySelectionButton(group.orders)}
       {deliverySelected > 0 && <p role="status" className="text-xs font-semibold text-emerald-800">
         {deliverySelected === 1 ? '1 comandă adăugată în fișă' : `${deliverySelected} comenzi adăugate în fișă`}
       </p>}
@@ -263,7 +265,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
                 }} />
               Pregătit
             </label>}
-            {canAddToDelivery(order) && (
+            {!direct && canAddToDelivery(order) && (
               <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
                     <input type="checkbox" className="size-4 accent-purple-700"
                       checked={Boolean(deliverySelection[order.id])}
@@ -273,6 +275,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
               </label>
             )}
           </div>)}
+          {direct && <p className="text-sm text-secondary">Confirmă predarea în „Detalii comenzi”. Stocul laboratorului se actualizează la predare.</p>}
           {preparedAlreadyDelivered && <p className="text-sm text-secondary">Cozonacii comenzilor deja predate intră la liber după expediere.</p>}
           {group.locationId !== 'lab' && preparedOrders.length > 0 && <details className="rounded-xl bg-primary/60 p-3">
             <summary className="cursor-pointer text-sm font-semibold">Adaugă cozonaci la liber în lot</summary>
@@ -283,7 +286,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
               </label>)}
             </div>
           </details>}
-          {pending.length > 0 && <div className="flex flex-wrap gap-2">
+          {!direct && pending.length > 0 && <div className="flex flex-wrap gap-2">
             <button type="button" className={button} disabled={busy || !preparedOrders.length}
               onClick={() => void action(() => send(false), 'Lotul a fost trimis.', group.id)}>Trimite comenzile pregătite</button>
             {group.locationId !== 'lab' && <button type="button" className={button} disabled={busy || !canAllocate}
@@ -303,7 +306,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
         {deficits.map(row => <p key={`${row.locationId}/${row.key}`}>{sites.find(site => site.id === row.locationId)?.name ?? row.locationId} · {row.name} · {Math.abs(row.quantity)} buc. peste stoc</p>)}
       </section>}
 
-      <details id="cozonac-dispatch" open={dispatchOpen} className={`${categoryCard} scroll-mt-4`} onToggle={event => {
+      {!admin && <details id="cozonac-dispatch" open={dispatchOpen} className={`${categoryCard} scroll-mt-4`} onToggle={event => {
         if (event.currentTarget === event.target) setDispatchOpen(event.currentTarget.open)
       }}>
         <summary className={categoryHeading}><h2 className="inline">Pregătire și expediere</h2></summary>
@@ -335,7 +338,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
           {generatedSheets.length > 0 && <ul className="flex flex-wrap gap-2">
             {generatedSheets.map(sheet => <li key={sheet.id}>
               <button type="button" className={button} disabled={busy} onClick={() => void action(
-                () => openPdf(`/cozonaci/reports/delivery/${sheet.id}`), undefined, 'delivery',
+                () => openPdf(`/cozonaci/reports/delivery/${sheet.id}`, admin), undefined, 'delivery',
               )}>Descarcă fișa · {sites.find(site => site.id === sheet.locationId)?.name ?? 'Destinație'}</button>
             </li>)}
           </ul>}
@@ -388,7 +391,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
                 <h3 className="font-bold text-secondary">{site.name}</h3>
                 <p className="text-sm text-secondary/80">{site.pending.length
                   ? `De trimis · ${formatItems(sumItems(site.pending.flatMap(order => order.items)))}`
-                  : 'Toate comenzile au fost trimise'}</p>
+                  : 'Nicio expediere în așteptare'}</p>
               </div>
               {[...site.days].map(([day, shifts]) => <div key={day} className="space-y-2">
                 <h4 className="text-sm font-bold text-purple-950"><time dateTime={day}>{dateLabel(day)}</time></h4>
@@ -437,7 +440,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
           </div>
         </details>}
         </div>
-      </details>
+      </details>}
 
       <details className={categoryCard}>
         <summary className={categoryHeading}><h2 className="inline">Necesar de producție</h2></summary>
@@ -462,7 +465,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
       <details className={categoryCard}>
         <summary className={categoryHeading}><h2 className="inline">Inventar și stoc la liber</h2></summary>
         <div className={`${categoryBody} space-y-3`} tabIndex={0} role="region" aria-label="Inventar și stoc la liber">
-          <CozonacInventory sites={sites} products={products} balances={data.balances} refresh={refresh} />
+          <CozonacInventory admin={admin} sites={sites} products={products} balances={data.balances} refresh={refresh} />
         </div>
       </details>
 
@@ -472,7 +475,7 @@ export default function CozonacAdminPanel({ data, refresh, from, to, locationId 
         <summary className={categoryHeading}><h2 className="inline">Rapoarte</h2></summary>
         <div className={`${categoryBody} space-y-4`} tabIndex={0} role="region" aria-label="Rapoarte">
           {reportsOpen && <Suspense fallback={<p role="status">Se încarcă rapoartele…</p>}>
-            <CozonacReports from={from} to={to} sites={sites} />
+            <CozonacReports admin={admin} from={from} to={to} sites={sites} />
           </Suspense>}
         </div>
       </details>

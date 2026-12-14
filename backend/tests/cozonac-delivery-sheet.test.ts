@@ -3,6 +3,7 @@ import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
 import test from 'node:test'
 import express, { type NextFunction, type Request, type Response } from 'express'
+import { cozonacUser } from './cozonac-fixtures'
 
 const at = new Date('2026-12-13T10:00:00Z')
 const item = (quantity: number) => ({ key: 'ncsr', name: 'NCSR', size: 'large', quantity })
@@ -14,7 +15,7 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   type Dispatch = { id: string; locationId: string; locationName: string; requestId: string; createdById: string; createdAt: Date; snapshot: Snapshot; freeSheetId?: string }
   const rows = new Map<string, Dispatch>()
   const seed = (id: string, orders: Order[], freeItems: ReturnType<typeof item>[], locationId = 'shop') => {
-    rows.set(id, { id, locationId, locationName: 'CARAIMAN', requestId: id, createdById: 'admin', createdAt: at,
+    rows.set(id, { id, locationId, locationName: 'CARAIMAN', requestId: id, createdById: cozonacUser('laboratory').id, createdAt: at,
       snapshot: { type: 'shipment', orders, freeItems } })
   }
   seed('first-lot', [{ ...pickup, id: 'one', replenishesFreeStock: true }], [item(3)])
@@ -60,13 +61,12 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   t.after(() => { singleton.prisma = previous })
   const { default: router } = await import('../src/routes/cozonac-reports.routes')
   const app = express().use((req, _res, next) => {
-    const user = req.header('x-test-user') ?? 'admin'
-    req.user = { id: user, username: user }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use('/cozonaci', router).use((_req, res) => res.status(404).json({ error: 'Rută indisponibilă.' }))
     .use((error: Error, _req: Request, res: Response, _next: NextFunction) => res.status(500).json({ error: error.message }))
 
-  const request = (path: string, input?: unknown, user = 'admin') => new Promise<{ status: number; output: string }>(resolve => {
+  const request = (path: string, input?: unknown, user = 'laboratory') => new Promise<{ status: number; output: string }>(resolve => {
     const req = new IncomingMessage(new Socket()) as Request
     req.method = input === undefined ? 'GET' : 'POST'
     req.url = `/cozonaci/reports/delivery${path}`
@@ -85,6 +85,7 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
 
   const selection = { locationId: 'shop', ids: ['two', 'one'], requestId: 'prepare-1', freeShipmentIds: ['free-lot', 'first-lot'] }
   assert.equal((await request('', selection, 'staff')).status, 403)
+  assert.equal((await request('', selection, 'admin')).status, 403)
   assert.equal((await request('', { ...selection, freeShipmentIds: ['free-lot'] })).status, 409)
   const created = await request('', selection)
   assert.equal(created.status, 201, created.output)
@@ -123,6 +124,7 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   assert.deepEqual(rows.get(id)!.snapshot, snapshot)
   assert.equal((await request(`/${id}`, undefined, 'staff')).status, 403)
   assert.equal((await request('/first-lot')).status, 404)
+  assert.equal((await request('/' + id, undefined, 'admin')).status, 200)
   const pdf = await request(`/${id}`)
   assert.equal(pdf.status, 200)
   assert.match(pdf.output, /%PDF-1\.3/)

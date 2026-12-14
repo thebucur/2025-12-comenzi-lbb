@@ -4,22 +4,22 @@ import { generatePDF } from '../services/pdf.service'
 import { sendOrderEmail, getDevCcEmail } from '../services/email.service'
 import prisma from '../lib/prisma'
 import fs from 'fs'
-import { authenticateOrderEditor, requireOrderAdmin, requireOwnOrder, requireOrderAccess } from '../middleware/order-edit-session'
+import { authenticateOrderEditor, requireOperator, requireOrderAdmin, requireOwnOrder, requireOrderAccess } from '../middleware/order-edit-session'
 import { getOrderDetails, updateOwnOrder } from '../controllers/admin.controller'
 import { uploadOrderPhotos } from '../middleware/upload.middleware'
 
 const router = Router()
 router.use(authenticateOrderEditor)
 
-router.post('/', createOrder)
-router.get('/next-number', getNextOrderNumber)
+router.post('/', requireOperator, createOrder)
+router.get('/next-number', requireOperator, getNextOrderNumber)
 router.get('/delivery-locations', getDeliveryLocations)
-router.get('/my-orders', getUserOrders)
-router.get('/staff-names', getMyStaffNames)
-router.put('/staff-names', updateMyStaffNames)
-router.get('/:id/editable', requireOwnOrder, getOrderDetails)
-router.put('/:id', requireOwnOrder, uploadOrderPhotos, updateOwnOrder)
-router.get('/:id/print', requireOwnOrder, (req, res) => serveOrderPDF(req, res, false))
+router.get('/my-orders', requireOperator, getUserOrders)
+router.get('/staff-names', requireOperator, getMyStaffNames)
+router.put('/staff-names', requireOperator, updateMyStaffNames)
+router.get('/:id/editable', requireOperator, requireOwnOrder, getOrderDetails)
+router.put('/:id', requireOperator, requireOwnOrder, uploadOrderPhotos, updateOwnOrder)
+router.get('/:id/print', requireOperator, requireOwnOrder, (req, res) => serveOrderPDF(req, res, false))
 router.get('/:id', requireOrderAccess, getOrder)
 router.get('/', requireOrderAdmin, listOrders)
 

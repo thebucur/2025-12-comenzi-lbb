@@ -38,11 +38,26 @@ HOST=127.0.0.1
 PORT=5000
 ORDER_EDIT_SESSION_SECRET=<random secret of at least 32 characters>
 LBB_INITIAL_ADMIN_PASSWORD=<unique administrator password of at least 12 characters>
+LBB_INITIAL_LAB_PASSWORD=<separate laboratory password of at least 12 characters>
 ```
 
 From `backend` run `npm run prisma:generate`, `npm run db:deploy`, then `npm run dev`. From `frontend` run `npm run dev`. The development proxy forwards `/api` and `/uploads` to localhost on port 5000 unless `VITE_API_URL` is set. Use the same origin for a phone on a trusted network. Loopback-only servers are accessible on the local computer only.
 
-Log in at `/admin`. Create each store with a separate password and enable its pickup location. Confirm its login at `/` and check the available pickup locations. The initial password is used only when creating the administrator. Remove it from the environment after setup. To intentionally reset the administrator password, set a new `LBB_INITIAL_ADMIN_PASSWORD` for one run of `npm run admin:recover` in `backend`. This revokes administrator sessions. Existing accounts with the old default password require a password change. New passwords need at least eight characters for a store or twelve for the administrator and at most 72 UTF-8 bytes.
+Log in at `/admin` for account management. Create each store with a separate password and enable its pickup location. Confirm its login at `/`. The initial secrets only apply to new accounts. Remove them after setup. To reset a protected account, supply its own initial password variable for one run of `npm run admin:recover` or `npm run lab:recover` in `backend`. This revokes sessions for that account. Existing accounts with the old default password require a password change. Use at least eight characters for a store or twelve for a protected account, up to 72 UTF-8 bytes.
+
+## Roles and Christmas stock
+
+The role determines permissions. The location determines which physical stock an operation uses. `admin` and `LABORATOR` both reference location `lab`, with exactly one balance per product there.
+
+| Account | Sign in | Christmas operations |
+| --- | --- | --- |
+| ADMIN | `/admin/operatiuni?tab=cozonaci` | Read schedules, balances, production needs, summaries and archived reports. |
+| LABORATORY | `/cozonaci` | Manage production, stock counts, preparation, shipments, reports, handovers and orders. No walk-in sales. |
+| STORE | `/cozonaci` | Take orders, handle own pickups, record and reverse own walk-in sales. |
+
+A lab pickup deducts stock on handover. Courier orders deduct it on dispatch. A lab pickup cannot be dispatched, allocated or queued for shop replenishment. An early shop handover still uses shelf stock and needs replenishment.
+
+The roles migration preserves historic shop IDs, invalidates old sessions and creates a single pickup and production location. If an older installation has already recorded Christmas transactions under a separate LABORATOR shop ID, migration stops before committing. Reconcile those records with the physical count on a copy first. Renaming a store login leaves the location name intact.
 
 ## Database and release checklist
 

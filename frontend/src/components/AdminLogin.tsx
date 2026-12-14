@@ -1,10 +1,9 @@
 import axios from 'axios'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import api, { storeSession } from '../services/api'
+import api from '../services/api'
+import { storeSession } from '../services/session'
 
 function AdminLogin() {
-  const navigate = useNavigate()
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -17,24 +16,9 @@ function AdminLogin() {
 
     try {
       const response = await api.post('/auth/login', { username, password, loginContext: 'admin' })
-      const { orderEditToken, adminAccess } = response.data
-      if (!adminAccess) {
+      if (!storeSession(true, response.data)) {
         setError('Panoul de administrare este disponibil administratorului.')
-        return
       }
-
-      if (!orderEditToken) {
-        setError('Pentru acces la administrare, contul trebuie să aibă o parolă proprie.')
-        return
-      }
-
-      storeSession(true, orderEditToken)
-      
-      // Dispatch custom event to trigger auth state update
-      window.dispatchEvent(new Event('adminAuthChange'))
-      
-      // Redirect to admin dashboard
-      navigate('/dashboard')
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
         setError(err.response?.data?.error || 'Credențiale incorecte')

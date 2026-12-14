@@ -39,6 +39,11 @@ export function stockRequest(change: StockChange, pending?: StockChange & { requ
 
 export const cozonacOrderHour = (time: string) => time.slice(0, 2)
 
+export const isLabPickup = (order: CozonacOrder) => order.locationId === 'lab' && order.method === 'pickup'
+
+// An early store handover still needs replenishment. Lab pickups consume the central stock directly.
+const needsStock = (order: CozonacOrder) => isLabPickup(order) ? !order.deliveredAt : !order.sentAt
+
 export function cozonacHourLabel(hour: string) {
   if (!hour) return 'Fără oră'
   const end = String((Number(hour) + 1) % 24).padStart(2, '0')
@@ -92,7 +97,7 @@ export function groupCozonacSchedule(orders: CozonacOrder[], ownLocationId: stri
       }
       total.total += quantity
       day.summary.total += quantity
-      if (!order.sentAt) {
+      if (needsStock(order)) {
         total.remaining += quantity
         day.summary.remaining += quantity
       }
@@ -120,7 +125,7 @@ export function productionPlan(catalog: CozonacProduct[], orders: CozonacOrder[]
   for (const order of orders) {
     for (const item of order.items) {
       productsByKey.set(item.key, item)
-      if (!order.sentAt) demand.set(item.key, (demand.get(item.key) ?? 0) + item.quantity)
+      if (needsStock(order)) demand.set(item.key, (demand.get(item.key) ?? 0) + item.quantity)
     }
   }
   for (const balance of balances) productsByKey.set(balance.key, balance)
@@ -149,32 +154,33 @@ type LocationSchedule = {
 export function dispatchSchedule(orders: CozonacOrder[], locationId: string, today: string) {
   const groups = new Map<string, Group>()
   const schedulesByLocation = new Map<string, LocationSchedule>()
-  const days = groupCozonacSchedule(orders, undefined, today)
+  const days = groupCozonacSchedule(orders.filter(order => !isLabPickup(order) || !order.deliveredAt), undefined, today)
   const hoursByDay = days.map(({ day, hours }) => {
     const visible = hours.flatMap(hour => {
       const id = `${day}/${hour.key}`
       const byLocation = new Map<string, CozonacOrder[]>()
       for (const order of hour.orders) {
         if (locationId && order.locationId !== locationId) continue
-        const rows = byLocation.get(order.locationId) ?? []
+        const key = `${order.locationId}/${order.method}`
+        const rows = byLocation.get(key) ?? []
         rows.push(order)
-        byLocation.set(order.locationId, rows)
+        byLocation.set(key, rows)
       }
       if (!byLocation.size) return []
       const locations: Group[] = []
-      for (const rows of byLocation.values()) {
+      for (const [key, rows] of byLocation) {
         const { locationId, locationName } = rows[0]
         const schedule: LocationSchedule = schedulesByLocation.get(locationId) ?? { name: locationName, days: new Map(), pending: [] }
         const shifts = schedule.days.get(day) ?? []
         const batches = Math.ceil(rows.length / MAX_DISPATCH_ORDERS)
         for (let i = 0; i < batches; i++) {
           const batch = batches > 1 ? `Lot ${i + 1}/${batches}` : undefined
-          const group = { id: `${id}/${locationId}/${i}`, locationId, locationName, batch,
+          const group = { id: `${id}/${key}/${i}`, locationId, locationName, batch,
             orders: rows.slice(i * MAX_DISPATCH_ORDERS, (i + 1) * MAX_DISPATCH_ORDERS) }
           groups.set(group.id, group)
           locations.push(group)
           shifts.push({ group, label: hour.label })
-          schedule.pending.push(...group.orders.filter(order => !order.sentAt))
+          schedule.pending.push(...group.orders.filter(order => !isLabPickup(order) && !order.sentAt))
         }
         schedule.days.set(day, shifts)
         schedulesByLocation.set(locationId, schedule)

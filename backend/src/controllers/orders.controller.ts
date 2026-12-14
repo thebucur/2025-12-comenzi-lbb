@@ -192,14 +192,15 @@ export const listOrders = async (req: Request, res: Response) => {
   }
 }
 
-export const getDeliveryLocations = async (_req: Request, res: Response) => {
+export const getDeliveryLocations = async (req: Request, res: Response) => {
   try {
-    const users = await prisma.user.findMany({
-      where: { isDeliveryLocation: true },
-      select: { username: true },
-      orderBy: { username: 'asc' },
+    const locations = await prisma.location.findMany({
+      where: { isDeliveryLocation: true }, select: { id: true, name: true }, orderBy: { name: 'asc' },
     })
-    res.json({ locations: users.map((u) => u.username) })
+    res.json({
+      locations: locations.map(location => location.name),
+      ownLocationName: locations.find(location => location.id === req.user?.locationId)?.name ?? null,
+    })
   } catch (error) {
     console.error('Error fetching delivery locations:', error)
     res.status(500).json({ error: 'Failed to fetch delivery locations' })

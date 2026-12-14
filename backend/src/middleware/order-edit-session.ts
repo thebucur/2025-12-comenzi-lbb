@@ -6,16 +6,34 @@ const lifetime = 12 * 60 * 60 * 1000
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 
 export function isOrderAdmin(user: Request['user']) {
-  return user?.username.toLowerCase() === 'admin' && !user.entryOnly
+  return user?.role === 'ADMIN'
 }
 
-export async function createSession(user: { id: string; password: string }, scope: 'admin' | 'store' | 'entry',
-  parent?: Request['session']) {
+export function isLaboratory(user: Request['user']) {
+  return user?.role === 'LABORATORY' && user.locationId === 'lab'
+}
+
+export function requireLaboratory(req: Request, res: Response, next: NextFunction) {
+  if (!isLaboratory(req.user)) return res.status(403).json({ error: 'Operațiune rezervată laboratorului.' })
+  next()
+}
+
+export function requireOperationsView(req: Request, res: Response, next: NextFunction) {
+  if (isOrderAdmin(req.user) || isLaboratory(req.user)) return next()
+  res.status(403).json({ error: 'Acces rezervat laboratorului și administratorului.' })
+}
+
+export function requireOperator(req: Request, res: Response, next: NextFunction) {
+  if (req.user?.role === 'STORE' || isLaboratory(req.user)) return next()
+  res.status(403).json({ error: 'Folosește un cont de cofetărie sau LABORATOR.' })
+}
+
+export async function createSession(user: { id: string; password: string }, scope: 'admin' | 'store') {
   const token = randomBytes(32).toString('base64url')
-  const expiresAt = parent?.expiresAt ?? new Date(Date.now() + lifetime)
+  const expiresAt = new Date(Date.now() + lifetime)
   await prisma.authSession.create({ data: {
     id: digest(token), scope, userId: user.id, passwordVersion: digest(user.password),
-    expiresAt, parentId: parent?.id,
+    expiresAt,
   } })
   return token
 }
@@ -27,13 +45,13 @@ export async function authenticateOrderEditor(req: Request, res: Response, next:
   try {
     const session = await prisma.authSession.findUnique({
       where: { id: digest(token) },
-      include: { user: { select: { id: true, username: true, password: true } } },
+      include: { user: { select: { id: true, username: true, password: true, role: true, locationId: true } } },
     })
     if (!session || session.expiresAt <= new Date() || session.passwordVersion !== digest(session.user.password)) return invalid()
     const { user, scope, id, expiresAt } = session
-    if (scope === 'admin' && user.username.toLowerCase() !== 'admin') return invalid()
+    if (scope !== (user.role === 'ADMIN' ? 'admin' : 'store')) return invalid()
     req.session = { id, scope, expiresAt }
-    req.user = { id: user.id, username: user.username, entryOnly: scope !== 'admin' }
+    req.user = { id: user.id, username: user.username, role: user.role, locationId: user.locationId }
     req.userId = user.id
     next()
   } catch (error) {

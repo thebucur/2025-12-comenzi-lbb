@@ -51,6 +51,36 @@ test('the production plan includes unsent demand, local deficits and custom inve
   assert.deepEqual(stockItems(plan.products, { [custom.key]: '0' }), [])
 })
 
+test('a completed lab pickup stays in history but only stores need replenishment after early handover', () => {
+  const lab = { locationId: 'lab', locationName: 'LABORATOR' }
+  const orders = [
+    order(1, '10:00', { ...lab, deliveredAt: '2026-12-08' }),
+    order(2, '10:00', { ...lab, preparedAt: '2026-12-08' }),
+    order(3, '10:00', { deliveredAt: '2026-12-08' }),
+    order(4, '10:00', { ...lab, method: 'delivery', sentAt: '2026-12-08' }),
+  ]
+  const [day] = groupCozonacSchedule(orders, null, '2026-12-08')
+  assert.deepEqual(day.hours[0].orders.map(row => row.number), [1, 2, 3, 4])
+  assert.deepEqual([day.total, day.remaining, day.hours[0].assortments[0].remaining], [8, 4, 4])
+  assert.equal(productionPlan([], orders, []).demand.get('nuca-mare'), 4)
+})
+
+test('direct pickups get their own preparation batch, separate from couriers at the same hour and location', () => {
+  const lab = { locationId: 'lab', locationName: 'LABORATOR' }
+  const plan = dispatchSchedule([
+    order(1, '10:00', { ...lab, deliveredAt: '2026-12-08' }),
+    order(2, '10:00', lab),
+    order(3, '10:00', { ...lab, method: 'delivery' }),
+  ], 'lab', '2026-12-08')
+  const [hour] = plan.hoursByDay[0].hours
+  assert.deepEqual(hour.locations.map(group => group.orders.map(row => row.number)), [[2], [3]])
+  assert.equal(plan.groups.size, 2)
+  assert.equal(plan.schedulesByLocation.size, 1)
+  const site = plan.schedulesByLocation.get('lab')
+  assert.deepEqual(site?.pending.map(row => row.number), [3])
+  assert.deepEqual(site?.days.get('2026-12-08')?.map(({ group }) => group.orders.map(row => row.number)), [[2], [3]])
+})
+
 test('a stock retry reuses the pending operation and only the next confirmed sale receives a fresh ID', () => {
   const sale = { kind: 'sell' as const, locationId: 'shop', items: order(1, '').items }
   const first = stockRequest(sale)

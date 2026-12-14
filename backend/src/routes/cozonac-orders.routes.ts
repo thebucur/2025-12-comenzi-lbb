@@ -4,10 +4,9 @@ import prisma from '../lib/prisma'
 import { CozonacReplayConflict, orderRequestHash } from '../utils/cozonacRequests'
 import { cozonacBootstrap, cozonacPeriod } from '../utils/cozonacBootstrap'
 import { ordinarySchedule } from '../utils/orderDeliveries'
-import { isOrderAdmin as isAdmin, requireOrderAdmin } from '../middleware/order-edit-session'
+import { isOrderAdmin as isAdmin, isLaboratory, requireOperator, requireOperationsView, requireLaboratory, requireOrderAdmin } from '../middleware/order-edit-session'
 import {
   cakeLinkPhone,
-  COZONAC_LAB,
   CozonacInputError,
   getCakePhoneMatches,
   parseBulkCozonacOrders,
@@ -38,15 +37,15 @@ function queryString(value: unknown, limit: number) {
 
 const literalSearch = (value: string) => value.replace(/[\\%_]/g, '\\$&')
 
-function cakeScope(user: Actor, ownLocation: boolean): Prisma.OrderWhereInput {
-  if (isAdmin(user)) return {}
+function cakeScope(user: Actor, ownLocation?: string): Prisma.OrderWhereInput {
+  if (isAdmin(user) || isLaboratory(user)) return {}
   const creator = { createdById: user.id }
   return ownLocation ? {
-    OR: [creator, { deliveryMethod: 'ridicare', location: { equals: literalSearch(user.username), mode: 'insensitive' } }],
+    OR: [creator, { deliveryMethod: 'ridicare', location: { equals: literalSearch(ownLocation), mode: 'insensitive' } }],
   } : creator
 }
 
-router.get('/my-orders', async (req, res) => {
+router.get('/my-orders', requireOperator, async (req, res) => {
   try {
     const raw = queryString(req.query.before, 10)
     const before = raw ? Number(raw) : null
@@ -85,7 +84,7 @@ router.get('/bootstrap', async (req, res) => {
   }
 })
 
-router.get('/inventory-history', requireOrderAdmin, async (req, res) => {
+router.get('/inventory-history', requireOperationsView, async (req, res) => {
   try {
     const locationId = queryString(req.query.locationId, 128)
     const after = queryString(req.query.after, 128)
@@ -127,11 +126,11 @@ router.get('/cakes', async (req, res) => {
     res.set('Cache-Control', 'no-store')
     if (!matches.length) return res.json([])
 
-    const store = !isAdmin(user) && await prisma.user.findFirst({
-      where: { id: user.id, isDeliveryLocation: true }, select: { id: true },
-    })
+    const store = user.role === 'STORE' && user.locationId ? await prisma.location.findFirst({
+      where: { id: user.locationId, isDeliveryLocation: true }, select: { id: true, name: true },
+    }) : null
     const orders = await prisma.order.findMany({
-      where: { AND: [cakeScope(user, !!store), { OR: matches }] }, select: cakeFields,
+      where: { AND: [cakeScope(user, store?.name), { OR: matches }] }, select: cakeFields,
       orderBy: [{ pickupDate: 'desc' }, { orderNumber: 'desc' }], take: 20,
     })
     res.json(orders.map(order => ({ ...order, phoneNumber: cakeLinkPhone(order.phoneNumber) })))
@@ -155,16 +154,15 @@ function saveOrders(user: Actor, input: NewOrder[], bulk = false) {
     const existing = await tx.cozonacOrder.findMany({ where: { requestId: { in: input.map(order => order.requestId) } } })
     const byRequest = new Map(existing.map(order => [order.requestId, order]))
     const newOrders = input.filter(order => !byRequest.has(order.requestId))
-    const storeIds = [...new Set(newOrders.map(order => order.locationId).filter(id => id !== COZONAC_LAB.id))]
+    const storeIds = new Set(newOrders.map(order => order.locationId))
     const cakeIds = [...new Set(newOrders.flatMap(order => order.cakeOrderId ? [order.cakeOrderId] : []))]
-    const stores = await tx.user.findMany({
-      where: { isDeliveryLocation: true, id: { in: !isAdmin(user) && cakeIds.length ? [...storeIds, user.id] : storeIds } },
-      select: { id: true, username: true },
+    if (user.locationId && cakeIds.length) storeIds.add(user.locationId)
+    const stores = await tx.location.findMany({
+      where: { isDeliveryLocation: true, id: { in: [...storeIds] } }, select: { id: true, name: true },
     })
-    const locations = new Map(stores.map(store => [store.id, store.username]))
-    locations.set(COZONAC_LAB.id, COZONAC_LAB.name)
+    const locations = new Map(stores.map(store => [store.id, store.name]))
     const cakes = await tx.order.findMany({
-      where: { AND: [{ id: { in: cakeIds } }, cakeScope(user, locations.has(user.id))] },
+      where: { AND: [{ id: { in: cakeIds } }, cakeScope(user, user.locationId ? locations.get(user.locationId) : undefined)] },
       select: { id: true, orderNumber: true },
     })
     const cakeNumbers = new Map(cakes.map(cake => [cake.id, cake.orderNumber]))
@@ -207,11 +205,11 @@ function saveOrders(user: Actor, input: NewOrder[], bulk = false) {
   })
 }
 
-router.post('/orders', async (req, res) => {
+router.post('/orders', requireOperator, async (req, res) => {
   try {
     const user = req.user!
-    if (req.body?.protocol === true && !isAdmin(user)) {
-      throw new CozonacInputError('Comenzile de protocol sunt disponibile administratorului.', 403)
+    if (req.body?.protocol === true && !isLaboratory(user)) {
+      throw new CozonacInputError('Comenzile de protocol sunt disponibile laboratorului.', 403)
     }
     const result = await saveOrders(user, [parseCozonacOrder(req.body)])
     res.status(result.status).json(result.orders[0])
@@ -220,7 +218,7 @@ router.post('/orders', async (req, res) => {
   }
 })
 
-router.post('/orders/bulk', requireOrderAdmin, async (req, res) => {
+router.post('/orders/bulk', requireLaboratory, async (req, res) => {
   try {
     const result = await saveOrders(req.user!, parseBulkCozonacOrders(req.body), true)
     res.status(result.status).json({ orders: result.orders })
@@ -229,7 +227,7 @@ router.post('/orders/bulk', requireOrderAdmin, async (req, res) => {
   }
 })
 
-router.patch('/orders/:id/protocol', requireOrderAdmin, async (req, res) => {
+router.patch('/orders/:id/protocol', requireLaboratory, async (req, res) => {
   try {
     const id = queryString(req.params.id, 128)
     const protocol = parseCozonacProtocol(req.body?.protocol)
@@ -249,10 +247,10 @@ router.get('/orders/:id/related', async (req, res) => {
   const user = req.user!
   try {
     const id = queryString(req.params.id, 128)
-    const store = !isAdmin(user) && await prisma.user.findFirst({
-      where: { id: user.id, isDeliveryLocation: true }, select: { id: true },
-    })
-    const scope = isAdmin(user) ? {} : { OR: [
+    const store = user.role === 'STORE' && user.locationId ? await prisma.location.findFirst({
+      where: { id: user.locationId, isDeliveryLocation: true }, select: { id: true, name: true },
+    }) : null
+    const scope = isAdmin(user) || isLaboratory(user) ? {} : { OR: [
       { createdById: user.id }, ...(store ? [{ locationId: store.id }] : []),
     ] }
     const current = await prisma.cozonacOrder.findFirst({

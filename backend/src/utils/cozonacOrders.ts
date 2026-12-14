@@ -5,7 +5,12 @@ type Size = 'large' | 'small'
 type CozonacProduct = { key: string; name: string; size: Size }
 export type CozonacItem = CozonacProduct & { quantity: number }
 
-export const COZONAC_LAB = { id: 'lab', name: 'Laborator' }
+export const COZONAC_LAB = { id: 'lab', name: 'LABORATOR' }
+export function reportDestination(order: { locationId: string; locationName: string; method: string }) {
+  if (order.locationId !== COZONAC_LAB.id) return order.locationName
+  return order.locationName + (order.method === 'delivery' ? ' · Curier' : ' · Ridicare')
+}
+
 export const COZONAC_CATALOG: readonly CozonacProduct[] = [
   { key: 'ncsr', name: 'NCSR', size: 'large' },
   { key: 'ncs', name: 'NCS', size: 'large' },
@@ -98,7 +103,7 @@ export function parseCozonacOrder(input: unknown, { forceProtocol = false } = {}
   const requestId = text(input.requestId)
   if (!/^[\w-]{1,128}$/.test(requestId)) throw new CozonacInputError('Identificator de cerere invalid.')
   const locationId = text(input.locationId)
-  if (!locationId || locationId.length > 128 || (method === 'delivery') !== (locationId === COZONAC_LAB.id)) {
+  if (!locationId || locationId.length > 128 || (method === 'delivery' && locationId !== COZONAC_LAB.id)) {
     throw new CozonacInputError('Alege o destinație validă pentru metoda de predare.')
   }
   const address = method === 'delivery' ? text(input.address) : null

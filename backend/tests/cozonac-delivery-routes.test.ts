@@ -5,6 +5,7 @@ import type { Socket } from 'node:net'
 import { Duplex } from 'node:stream'
 import test from 'node:test'
 import express, { type Request } from 'express'
+import { cozonacUser } from './cozonac-fixtures'
 
 const sent = new Date('2026-12-24T11:00:00Z')
 const handedOver = new Date('2026-12-24T12:15:00Z')
@@ -24,9 +25,15 @@ test('batch handover authorizes and validates every order before updating the se
     noTime: { ...pickup, number: 5, pickupTime: '' },
     noTimeAgain: { ...pickup, number: 6, pickupTime: '' },
     courier: { ...pickup, method: 'delivery', locationId: 'lab' },
+    unsentCourier: { ...pickup, method: 'delivery', locationId: 'lab', sentAt: null },
+    direct: { ...pickup, locationId: 'lab', sentAt: null },
   }).map(([id, order]) => [id, { ...order, id }]))
   let writeCount = 0
-  let free = { quantity: 1, soldSinceSet: 0 }
+  const stock = new Map([
+    ['shop', { quantity: 1, soldSinceSet: 0 }],
+    ['lab', { quantity: 1, soldSinceSet: 0 }],
+  ])
+  const movements: string[] = []
   type Where = { id: { in: string[] }; locationId?: string; method?: string; deliveredAt?: null }
   const matching = (where: Where) => [...rows.values()].filter(order => where.id.in.includes(order.id)
     && (!where.locationId || where.locationId === order.locationId)
@@ -35,10 +42,13 @@ test('batch handover authorizes and validates every order before updating the se
   const tx = {
     $queryRaw: async () => [],
     cozonacBalance: {
-      findMany: async () => [{ key: 'ncsr', ...free }],
-      upsert: async ({ update }: { update: typeof free }) => { free = update; return free },
+      findMany: async ({ where }: { where: { locationId: string } }) => [{ key: 'ncsr', ...stock.get(where.locationId) }],
+      upsert: async ({ where, update }: { where: { locationId_key: { locationId: string } }; update: { quantity: number; soldSinceSet: number } }) => {
+        stock.set(where.locationId_key.locationId, update)
+        return update
+      },
     },
-    cozonacMovement: { create: async () => ({}) },
+    cozonacMovement: { create: async ({ data }: { data: { locationId: string } }) => movements.push(data.locationId) },
     cozonacOrder: {
       findMany: async ({ where }: { where: Where }) => matching(where).sort((a, b) => a.number - b.number).map(order => ({ ...order })),
       updateMany: async ({ where, data }: { where: Where; data: { deliveredAt: Date } }) => {
@@ -58,8 +68,7 @@ test('batch handover authorizes and validates every order before updating the se
   t.after(() => { singleton.prisma = originalPrisma })
   const { default: router } = await import('../src/routes/cozonac-operations.routes')
   const app = express().use((req, _res, next) => {
-    const user = req.header('x-test-user') ?? 'shop'
-    req.user = { id: user, username: user }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use('/cozonaci', router).use((_req, res) => res.status(404).json({ error: 'Rută indisponibilă.' }))
   const request = async (value: unknown, user = 'shop', path = '/deliver-batch') => {
@@ -89,6 +98,9 @@ test('batch handover authorizes and validates every order before updating the se
   const missing = await request({ ids: ['first', 'missing'] })
   assert.equal(foreign.status, 404)
   assert.equal(missing.status, 404)
+  assert.equal((await request({ ids: ['first'] }, 'admin')).status, 403)
+  assert.equal((await request({ id: 'first' }, 'admin', '/deliver')).status, 403)
+  assert.equal((await request({ id: 'first' }, 'unassigned', '/deliver')).status, 403)
   assert.deepEqual(foreign.json(), missing.json())
   for (const id of ['otherDay', 'otherHour']) {
     assert.equal((await request({ ids: ['first', id] })).status, 409)
@@ -105,14 +117,28 @@ test('batch handover authorizes and validates every order before updating the se
   assert.equal(delivered[0].deliveredAt, delivered[1].deliveredAt)
   assert.equal(delivered[2].deliveredAt, handedOver.toISOString())
   assert.equal(delivered[3].deliveredAt, delivered[0].deliveredAt)
-  assert.deepEqual(free, { quantity: -1, soldSinceSet: 0 })
+  assert.deepEqual(stock.get('shop'), { quantity: -1, soldSinceSet: 0 })
   assert.deepEqual((await request(options)).json().orders, delivered)
   assert.equal(writeCount, 1)
-  assert.deepEqual(free, { quantity: -1, soldSinceSet: 0 })
+  assert.deepEqual(stock.get('shop'), { quantity: -1, soldSinceSet: 0 })
 
   assert.equal((await request({ ids: ['noTime', 'noTimeAgain'] })).status, 200)
   assert.equal((await request({ ids: ['courier'] })).status, 404)
-  assert.equal((await request({ ids: ['courier'] }, 'admin')).status, 200)
+  assert.equal((await request({ ids: ['unsentCourier'] }, 'laboratory')).status, 409)
+  assert.equal((await request({ ids: ['courier'] }, 'laboratory')).status, 200)
+  assert.equal((await request({ id: 'direct' }, 'shop', '/deliver')).status, 404)
+  assert.equal((await request({ id: 'direct' }, 'laboratory', '/deliver')).status, 409)
+  assert.equal(rows.get('direct')!.deliveredAt, null)
+  assert.deepEqual(stock.get('lab'), { quantity: 1, soldSinceSet: 0 })
+  stock.set('lab', { quantity: 8, soldSinceSet: 0 })
+  const direct = await request({ id: 'direct' }, 'laboratory', '/deliver')
+  assert.equal(direct.status, 200)
+  assert.ok(direct.json().deliveredAt)
+  assert.equal(direct.json().sentAt, null)
+  const replay = await request({ ids: ['direct'] }, 'laboratory')
+  assert.deepEqual(replay.json().orders, [direct.json()])
+  assert.deepEqual(movements, ['shop', 'lab'])
+  assert.deepEqual(stock.get('lab'), { quantity: 6, soldSinceSet: 0 })
   const single = await request({ id: 'first' }, 'shop', '/deliver')
   assert.equal(single.status, 200)
   assert.equal(single.json().deliveredAt, delivered[0].deliveredAt)

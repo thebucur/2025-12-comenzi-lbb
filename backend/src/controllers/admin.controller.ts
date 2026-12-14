@@ -136,15 +136,11 @@ export const listUsers = async (req: Request, res: Response) => {
     const { includeStaffNames } = req.query
     const users = await prisma.user.findMany({
       select: {
-        id: true,
-        username: true,
-        isDeliveryLocation: true,
+        ...publicUser,
         ...(includeStaffNames === 'true' && { staffNames: true }),
-        createdAt: true,
-        updatedAt: true,
       },
     })
-    res.json(users)
+    res.json(users.map(describeUser))
   } catch (error) {
     console.error('Error listing users:', error)
     res.status(500).json({ error: 'Failed to list users' })
@@ -194,7 +190,18 @@ export const updateUserStaffNames = async (req: Request, res: Response) => {
   }
 }
 
-const publicUser = { id: true, username: true, isDeliveryLocation: true, createdAt: true, updatedAt: true }
+const publicUser = {
+  id: true, username: true, role: true, locationId: true, createdAt: true, updatedAt: true,
+  location: { select: { name: true, isDeliveryLocation: true } },
+} satisfies Prisma.UserSelect
+
+function describeUser({ location, ...account }: Prisma.UserGetPayload<{ select: typeof publicUser }>) {
+  return {
+    ...account,
+    locationName: location?.name ?? null,
+    isDeliveryLocation: account.role !== 'ADMIN' && !!location?.isDeliveryLocation,
+  }
+}
 
 function userError(res: Response, error: unknown) {
   if (error instanceof Prisma.PrismaClientKnownRequestError) {
@@ -213,8 +220,12 @@ async function saveUser(req: Request, res: Response, id?: string) {
     if (id && !existing) return res.status(404).json({ error: 'Contul nu a fost găsit.' })
     const { username = existing?.username, password, isDeliveryLocation } = req.body ?? {}
     const name = typeof username === 'string' ? username.trim() : ''
-    const admin = existing?.username.toLowerCase() === 'admin'
-    if (!name || name.includes('\0') || (admin ? name !== existing?.username : name.toLowerCase() === 'admin')) {
+    if (existing?.role === 'LABORATORY' || req.body?.role !== undefined || req.body?.locationId !== undefined) {
+      return res.status(403).json({ error: 'Rolurile și contul LABORATOR sunt protejate.' })
+    }
+    const admin = existing?.role === 'ADMIN'
+    if (!name || name.includes('\0') || (admin ? name !== existing?.username :
+      ['admin', 'laborator'].includes(name.toLowerCase()))) {
       return res.status(400).json({ error: 'Nume de utilizator invalid sau rezervat.' })
     }
     const changePassword = !existing || (password !== undefined && password !== '')
@@ -222,28 +233,45 @@ async function saveUser(req: Request, res: Response, id?: string) {
     if (changePassword && (typeof password !== 'string' || password.trim().length < minimum || Buffer.byteLength(password) > 72)) {
       return res.status(400).json({ error: `Parola trebuie să aibă minimum ${minimum} caractere și maximum 72 de octeți.` })
     }
-    const data = {
-      username: name,
-      isDeliveryLocation: typeof isDeliveryLocation === 'boolean' ? isDeliveryLocation : existing?.isDeliveryLocation ?? false,
-    }
     const hash = changePassword ? await bcrypt.hash(password, 12) : undefined
     if (!id && hash) {
-      const user = await prisma.user.create({ data: { ...data, password: hash }, select: publicUser })
-      return res.status(201).json(user)
+      const user = await prisma.user.create({
+        data: {
+          username: name, password: hash, role: 'STORE',
+          location: { create: { name, isDeliveryLocation: isDeliveryLocation === true } },
+        },
+        select: publicUser,
+      })
+      return res.status(201).json(describeUser(user))
     }
+    // A login rename leaves the physical location and its stock intact.
     const user = await prisma.user.update({
-      where: { id }, data: { ...data, password: hash }, select: publicUser,
+      where: { id },
+      data: {
+        username: name, password: hash,
+        ...(!admin && existing?.locationId && typeof isDeliveryLocation === 'boolean' &&
+          { location: { update: { isDeliveryLocation } } }),
+      },
+      select: publicUser,
     })
-    return res.json(user)
+    return res.json(describeUser(user))
   } catch (error) { return userError(res, error) }
 }
 
 export const deleteUser = async (req: Request, res: Response) => {
   try {
-    const { count } = await prisma.user.deleteMany({
-      where: { id: req.params.id, NOT: { username: { equals: 'admin', mode: 'insensitive' } } },
+    const deleted = await prisma.$transaction(async tx => {
+      const shop = await tx.user.findFirst({ where: { id: req.params.id, role: 'STORE' }, select: { locationId: true } })
+      if (!shop) return false
+      await tx.user.delete({ where: { id: req.params.id } })
+      if (shop.locationId) {
+        await tx.location.updateMany({
+          where: { id: shop.locationId, users: { none: {} } }, data: { isDeliveryLocation: false },
+        })
+      }
+      return true
     })
-    if (!count) return res.status(400).json({ error: 'Contul nu poate fi șters.' })
+    if (!deleted) return res.status(400).json({ error: 'Contul nu poate fi șters.' })
     res.json({ success: true })
   } catch (error) { return userError(res, error) }
 }

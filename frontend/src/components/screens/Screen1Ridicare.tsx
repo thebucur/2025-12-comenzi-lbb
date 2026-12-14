@@ -1,4 +1,4 @@
-import { currentUsername } from '../../services/session'
+import { currentUserId } from '../../services/session'
 import { useState, useEffect, useCallback } from 'react'
 import { useOrder } from '../../context/OrderContext'
 import { getTodayString, toBucharestDateString } from '../../utils/date'
@@ -12,12 +12,8 @@ const defaultStaffNames = ['ALINA', 'DANA', 'MIRELA', 'LIVIA']
 
 function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolean }) {
   const { order, updateOrder } = useOrder()
-  const { locations: pickupLocations, loaded, usingFallback } = usePickupLocations()
-  const userId = localStorage.getItem('userId') || 'default'
-  const staffNamesKey = `staffNames_${userId}`
-  
-  const username = currentUsername()?.trim().toLowerCase()
-  const ownPickupLocation = loaded ? pickupLocations.find(location => location.trim().toLowerCase() === username) : undefined
+  const { locations: pickupLocations, ownPickupLocation, usingFallback } = usePickupLocations()
+  const staffNamesKey = `staffNames_${currentUserId() ?? 'default'}`
 
   useEffect(() => {
     updateOrder(current => {
@@ -139,7 +135,7 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
           value={order.location} onChange={location => updateOrder({ location })}>
           {usingFallback && (
             <p className="mt-4 text-sm text-secondary/60">
-              Folosesc lista locală/configurată. Pentru listă globală din admin, bifați „Este locatie de livrare” la utilizatorii-magazin.
+              Se afișează lista locală. Dacă lipsește o locație de ridicare, contactează administratorul.
             </p>
           )}
         </OrderPickupCards>

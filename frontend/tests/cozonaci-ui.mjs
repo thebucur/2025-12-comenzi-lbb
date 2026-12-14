@@ -1,0 +1,179 @@
+// Run with node --test tests/cozonaci-ui.mjs from frontend, with Playwright Chromium installed.
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { build } from 'esbuild'
+import { chromium } from 'playwright'
+
+let browser, bundle
+before(async () => {
+  const result = await build({
+    stdin: {
+      resolveDir: import.meta.dirname, loader: 'tsx',
+      contents: `
+        import { createRoot } from 'react-dom/client'
+        import { BrowserRouter } from 'react-router-dom'
+        import Dashboard from '../src/components/cozonaci/CozonacDashboard'
+        import { storeSession } from '../src/services/session'
+        storeSession(true, { adminAccess: true, orderEditToken: 'admin-token', user: {
+          id: 'a', username: 'admin', role: 'ADMIN', locationId: null,
+        } })
+        storeSession(false, { adminAccess: false, orderEditToken: 'normal-token', user: {
+          id: 'u', username: 'user', role: window.userRole, locationId: window.locationId,
+        } })
+        createRoot(document.querySelector('main')).render(
+          <BrowserRouter><Dashboard admin={location.pathname === '/admin'} /></BrowserRouter>
+        )`,
+    },
+    write: false, bundle: true, jsx: 'automatic', define: { 'import.meta.env': '{"DEV":true}' },
+  })
+  bundle = result.outputFiles[0].text
+  browser = await chromium.launch()
+})
+after(async () => browser?.close())
+
+async function dashboard(t, role, query = '') {
+  const page = await browser.newPage()
+  t.after(() => page.close())
+  page.setDefaultTimeout(2500)
+  const admin = role === 'ADMIN'
+  const ownLocationId = admin ? null : role === 'STORE' ? 'shop' : 'lab'
+  const locations = [{ id: 'lab', name: 'LABORATOR' }, { id: 'shop', name: 'NORD' }]
+  const product = { key: 'nuca', name: 'Nucă', size: 'large' }
+  const requests = []
+  await page.route('**/*', route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', body: '<main></main>' })
+    requests.push({ path: url.pathname, token: req.headers().authorization, body: req.postDataJSON() })
+    if (url.pathname.endsWith('/orders/bulk')) return route.fulfill({ json: { orders: [{ number: 7 }] } })
+    if (!url.pathname.endsWith('/bootstrap')) return route.fulfill({ json: { movements: [], reports: [], next: null } })
+    const pickupDay = url.searchParams.get('from')
+    const orders = ['lab', 'lab', 'shop', 'lab'].map((locationId, i) => ({
+      id: String(i), number: i + 1, method: i === 1 ? 'delivery' : 'pickup', clientName: 'Client ' + i,
+      locationId, locationName: locationId === 'lab' ? 'LABORATOR' : 'NORD', pickupDay, pickupTime: '10:00',
+      items: [{ ...product, quantity: 1 }], deliveredAt: i === 3 ? pickupDay : null,
+    }))
+    return route.fulfill({ json: {
+      admin, role, ownLocationId, locations, orders, catalog: [product], freeShipments: [], version: 'v1',
+      balances: locations.map(({ id }, i) => ({ ...product, locationId: id, quantity: 12 + i })),
+    } })
+  })
+  await page.goto('https://cozonaci.test/' + (admin ? 'admin' : 'cozonaci') + query)
+  await page.evaluate(([userRole, locationId]) => {
+    window.userRole = userRole
+    window.locationId = locationId
+  }, [admin ? 'STORE' : role, ownLocationId])
+  await page.addScriptTag({ content: bundle })
+  await page.locator('section:visible').first().waitFor()
+  return { page, requests }
+}
+
+test('admin deep links cannot open editing, production, dispatch or handover controls', async t => {
+  const { page, requests } = await dashboard(t, 'ADMIN', '?new=1&cake=abc&protocol=1')
+  assert.equal(await page.locator('form').count(), 0)
+  assert.equal(requests.some(req => req.path.endsWith('/cakes')), false)
+  assert.equal(await page.locator('#cozonac-dispatch').count(), 0)
+  assert.match(await page.locator('#cozonac-orders-panel').innerText(), /4 comenzi.*4 cozonaci/)
+  await page.getByText('Detalii comenzi').click()
+  await page.locator('#cozonac-schedule-details summary').first().click()
+  await page.getByText('10:00–11:00').click()
+  await page.getByText('Inventar și stoc la liber', { exact: true }).click()
+  const text = await page.locator('body').textContent()
+  assert.match(text, /12 × Nucă/)
+  assert.match(text, /13 × Nucă/)
+  assert.doesNotMatch(text, /Marchează ca|Predă|Actualizează inventarul|Adaugă producție|Vânzare/)
+  await page.getByText('Istoric inventar', { exact: true }).click()
+  await page.getByText('Nicio actualizare înregistrată.').waitFor()
+  await page.getByText('Rapoarte', { exact: true }).click()
+  await page.getByText('Nu sunt documente în arhivă.').waitFor()
+  assert.ok(requests.every(req => req.token === 'Bearer admin-token'))
+})
+
+test('lab uses the regular session for production and groups handovers by pickup location', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY')
+  assert.equal(await page.locator('#cozonac-dispatch').count(), 1)
+  await page.getByText('Pregătire și expediere', { exact: true }).click()
+  await page.locator('#cozonac-dispatch').getByText('10:00–11:00').click()
+  const pickup = page.locator('#cozonac-dispatch [role=group]').filter({ hasText: /Ridicare din laborator/i }).last()
+  assert.equal(await pickup.getByRole('checkbox').count(), 1)
+  await pickup.getByRole('button').first().click()
+  assert.doesNotMatch(await pickup.textContent(), /Trimite|Alocă|Adaugă în fișă/)
+  await pickup.getByRole('button').first().click()
+  await Promise.all([page.waitForRequest(req => req.url().includes('bootstrap')), pickup.getByRole('checkbox').click()])
+  assert.deepEqual(requests.find(req => req.path.endsWith('/prepared'))?.body, { ids: ['0'], prepared: true })
+  await page.getByText('Detalii comenzi').click()
+  const schedule = page.locator('#cozonac-schedule-details')
+  await schedule.locator('summary').first().click()
+  await schedule.getByText('10:00–11:00').click()
+  const done = schedule.locator('summary').filter({ hasText: 'Client 3' })
+  assert.match(await done.textContent(), /Predată/)
+  assert.doesNotMatch(await done.textContent(), /de trimis|De pregătit/)
+  await Promise.all([
+    page.waitForRequest(req => req.url().includes('bootstrap')),
+    schedule.getByRole('button', { name: /Predă toate.*LABORATOR/ }).click(),
+  ])
+  assert.deepEqual(requests.find(req => req.path.endsWith('/deliver-batch'))?.body, { ids: ['0'] })
+  assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
+})
+
+test('stores can select the lab for pickup without gaining protocol access', async t => {
+  const { page } = await dashboard(t, 'STORE', '?new=1')
+  assert.equal(await page.getByRole('button', { name: 'LABORATOR', exact: true }).count(), 1)
+  assert.equal(await page.getByRole('checkbox', { name: 'Protocol' }).count(), 0)
+})
+
+test('lab sets shop stock, adds central production and can access read-only history and reports', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY')
+  await page.getByText('Inventar și stoc la liber', { exact: true }).click()
+  const inventory = page.getByRole('region', { name: 'Inventar și stoc la liber' })
+  for (const [locationId, action] of [['shop', 'set'], ['lab', 'produce']]) {
+    await inventory.getByLabel('Locație').selectOption(locationId)
+    await inventory.getByLabel('Operațiune').selectOption(action)
+    await inventory.getByRole('spinbutton').fill('5')
+    await Promise.all([
+      page.waitForRequest(req => req.url().includes('bootstrap')),
+      inventory.getByText('Actualizează inventarul').click(),
+    ])
+  }
+  assert.deepEqual(requests.filter(req => req.path.endsWith('/stock')).map(({ body }) =>
+    [body.locationId, body.kind, body.items[0].quantity]), [['shop', 'set', 5], ['lab', 'produce', 5]])
+  await page.getByText('Istoric inventar', { exact: true }).click()
+  await page.getByText('Nicio actualizare înregistrată.').waitFor()
+  await page.getByText('Rapoarte', { exact: true }).click()
+  await page.getByText('Nu sunt documente în arhivă.').waitFor()
+  assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
+})
+
+test('a quick protocol order may be picked up directly at the lab', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY', '?protocol=1')
+  await page.getByRole('button', { name: 'Ridicare' }).click()
+  await page.getByLabel('Locație ridicare').selectOption('lab')
+  await page.getByLabel('Nume client').fill('Protocol')
+  await page.getByRole('button', { name: 'Nucă' }).click()
+  await page.getByRole('button', { name: 'Salvează comanda protocol' }).click()
+  await page.getByText('Comenzi salvate: #7C').waitFor()
+  const [order] = requests.find(req => req.path.endsWith('/orders/bulk')).body.orders
+  assert.deepEqual([order.locationId, order.method, order.protocol], ['lab', 'pickup', true])
+  assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
+})
+
+test('store batch handover remains limited to its own pickups and sale/undo use its own location', async t => {
+  const { page, requests } = await dashboard(t, 'STORE', '?protocol=1')
+  await page.locator('#cozonac-schedule-details summary').first().click()
+  await page.getByText('10:00–11:00').click()
+  await Promise.all([
+    page.waitForRequest(req => req.url().includes('bootstrap')),
+    page.getByRole('button', { name: 'Predă toate' }).click(),
+  ])
+  assert.deepEqual(requests.find(req => req.path.endsWith('/deliver-batch')).body, { ids: ['2'] })
+  await page.getByRole('button', { name: 'Stoc la liber' }).click()
+  for (const name of ['+1 Vânzare', '−1 Anulează']) {
+    await Promise.all([
+      page.waitForRequest(req => req.url().includes('bootstrap')),
+      page.getByRole('button', { name }).click(),
+    ])
+  }
+  assert.deepEqual(requests.filter(req => req.path.endsWith('/stock')).map(({ body }) =>
+    [body.locationId, body.kind]), [['shop', 'sell'], ['shop', 'undo']])
+  assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
+})

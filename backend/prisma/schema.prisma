@@ -66,6 +66,7 @@ model Order {
 }
 
 model CozonacOrder {
+  location Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
   requestHash String?
   @@index([pickupDay, pickupTime, number])
   id              String   @id @default(uuid())
@@ -108,6 +109,7 @@ model CozonacCounter {
 }
 
 model CozonacBalance {
+  location Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
   locationId   String
   key          String
   name         String
@@ -120,6 +122,7 @@ model CozonacBalance {
 }
 
 model CozonacMovement {
+  location Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
   requestId String? @unique
   requestHash String?
   result Json?
@@ -221,14 +224,35 @@ model OrderCounter {
   updatedAt DateTime @updatedAt
 }
 
+enum UserRole {
+  ADMIN
+  LABORATORY
+  STORE
+}
+
+model Location {
+  id                 String  @id @default(uuid())
+  name               String  @unique
+  isDeliveryLocation Boolean @default(false)
+  isProduction       Boolean @default(false)
+  canSell            Boolean @default(true)
+  users              User[]
+  orders             CozonacOrder[]
+  balances           CozonacBalance[]
+  movements          CozonacMovement[]
+}
+
 model User {
+  role               UserRole @default(STORE)
+  locationId         String?
+  location           Location? @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  @@index([locationId])
   sessions AuthSession[]
   createdOrders Order[] @relation("CreatedOrders")
   id                 String       @id @default(uuid())
   username           String       @unique
   password           String       // Hashed password
   staffNames         Json?        // Local staff names (array of strings) - "cine preia comanda" per user
-  isDeliveryLocation Boolean      @default(false) // Dacă e bifat, username-ul apare în lista de locații de livrare
   createdAt          DateTime     @default(now())
   updatedAt          DateTime     @updatedAt
   pickedUpOrders     Order[]      @relation("PickedUpOrders")
@@ -307,11 +331,7 @@ model AuthSession {
   scope String
   passwordVersion String
   expiresAt DateTime
-  parentId String?
-  parent AuthSession? @relation("EntrySessions", fields: [parentId], references: [id], onDelete: Cascade)
-  children AuthSession[] @relation("EntrySessions")
 
   @@index([userId])
-  @@index([parentId])
   @@index([expiresAt])
 }

@@ -1,7 +1,7 @@
 import type { CozonacDispatch, CozonacOrder, Prisma } from '@prisma/client'
 import { Router, type Request, type RequestHandler } from 'express'
 import prisma from '../lib/prisma'
-import { isOrderAdmin } from '../middleware/order-edit-session'
+import { isLaboratory, requireOperationsView } from '../middleware/order-edit-session'
 import { COZONAC_LAB, CozonacInputError, parseCozonacItems, type CozonacItem } from '../utils/cozonacOrders'
 import { CozonacOperationError, deriveCozonacBalance, type StockChange } from '../utils/cozonacStock'
 import { cozonacRequestHash } from '../utils/cozonacRequests'
@@ -10,7 +10,7 @@ const router = Router()
 const MAX_ORDERS_PER_DISPATCH = 100
 const MAX_ORDERS_PER_HANDOVER = 1_000
 
-type Actor = { id: string; admin: boolean }
+type Actor = NonNullable<Request['user']>
 type DispatchType = 'shipment' | 'local'
 
 function operation(handler: (req: Request, actor: Actor) => Promise<object>): RequestHandler {
@@ -18,7 +18,10 @@ function operation(handler: (req: Request, actor: Actor) => Promise<object>): Re
     res.set('Cache-Control', 'no-store')
     if (!req.user) return res.status(401).json({ error: 'Autentifică-te din nou.' })
     try {
-      res.json(await handler(req, { id: req.user.id, admin: isOrderAdmin(req.user) }))
+      if (req.method !== 'GET' && req.user.role === 'ADMIN') {
+        throw new CozonacOperationError(403, 'Administratorul are doar acces de consultare.')
+      }
+      res.json(await handler(req, req.user))
     } catch (error) {
       if (error instanceof CozonacOperationError) return res.status(error.status).json({ error: error.message })
       if (error instanceof CozonacInputError) return res.status(400).json({ error: error.message })
@@ -27,8 +30,8 @@ function operation(handler: (req: Request, actor: Actor) => Promise<object>): Re
   }
 }
 
-function adminOnly(actor: Actor) {
-  if (!actor.admin) throw new CozonacOperationError(403, 'Operațiunea este disponibilă administratorului.')
+function laboratoryOnly(actor: Actor) {
+  if (!isLaboratory(actor)) throw new CozonacOperationError(403, 'Operațiunea este rezervată laboratorului.')
 }
 
 function readIdentifier(value: unknown, label: string) {
@@ -56,11 +59,13 @@ async function transaction<T>(handler: (tx: Prisma.TransactionClient) => Promise
   }, { maxWait: 5_000, timeout: 15_000 })
 }
 
-async function locationName(tx: Prisma.TransactionClient, locationId: string) {
-  if (locationId === COZONAC_LAB.id) return COZONAC_LAB.name
-  const shop = await tx.user.findFirst({ where: { id: locationId, isDeliveryLocation: true }, select: { username: true } })
-  if (!shop) throw new CozonacOperationError(404, 'Cofetăria selectată nu a fost găsită.')
-  return shop.username
+async function locationName(tx: Prisma.TransactionClient, locationId: string, sale = false) {
+  const site = await tx.location.findFirst({
+    where: { id: locationId, isDeliveryLocation: true }, select: { name: true, canSell: true },
+  })
+  if (!site) throw new CozonacOperationError(404, 'Locația selectată nu a fost găsită.')
+  if (sale && !site.canSell) throw new CozonacOperationError(403, 'Vânzarea la liber nu este permisă aici.')
+  return site.name
 }
 
 async function findOrders(tx: Prisma.TransactionClient, ids: string[]) {
@@ -90,6 +95,9 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
     item,
     newBalance: deriveCozonacBalance(existing.get(item.key) ?? { quantity: 0, soldSinceSet: 0 }, change, item.quantity, item.name),
   }))
+  if (locationId === COZONAC_LAB.id && changes.some(row => row.newBalance.quantity < 0)) {
+    throw new CozonacOperationError(409, 'Stoc insuficient în laborator pentru această predare.')
+  }
   const balances = []
   for (const { item, newBalance } of changes) {
     balances.push(await tx.cozonacBalance.upsert({
@@ -120,13 +128,13 @@ function sameDispatch(dispatch: CozonacDispatch, actor: Actor, locationId: strin
 }
 
 router.post('/prepared', operation(async (req, actor) => {
-  adminOnly(actor)
+  laboratoryOnly(actor)
   const ids = readOrderIds(req.body?.ids)
   const prepared = req.body?.prepared === undefined ? true : req.body.prepared
   if (typeof prepared !== 'boolean') throw new CozonacOperationError(400, 'Alege starea de pregătire a comenzilor.')
   return transaction(async tx => {
     const orders = await findOrders(tx, ids)
-    if (orders.some(order => order.sentAt)) throw new CozonacOperationError(409, 'Comenzile deja trimise nu pot schimba starea de pregătire.')
+    if (orders.some(order => order.sentAt || (order.locationId === COZONAC_LAB.id && order.deliveredAt))) throw new CozonacOperationError(409, 'Comenzile finalizate nu pot schimba starea de pregătire.')
     await tx.cozonacOrder.updateMany({
       where: { id: { in: ids }, sentAt: null, preparedAt: prepared ? null : { not: null } },
       data: { preparedAt: prepared ? new Date() : null },
@@ -137,7 +145,7 @@ router.post('/prepared', operation(async (req, actor) => {
 
 function dispatchHandler(type: DispatchType) {
   return operation(async (req, actor) => {
-    adminOnly(actor)
+    laboratoryOnly(actor)
     const locationId = readIdentifier(req.body?.locationId, 'ID-ul locației')
     const requestId = readIdentifier(req.body?.requestId, 'ID-ul cererii')
     const ids = readOrderIds(req.body?.ids, { allowEmpty: type === 'shipment' })
@@ -202,7 +210,7 @@ router.post('/dispatch', dispatchHandler('shipment'))
 router.post('/allocate', dispatchHandler('local'))
 
 router.post('/unship', operation(async (req, actor) => {
-  adminOnly(actor)
+  laboratoryOnly(actor)
   const ids = readOrderIds(req.body?.ids)
   return transaction(async tx => {
     const orders = await findOrders(tx, ids)
@@ -245,7 +253,10 @@ router.post('/unship', operation(async (req, actor) => {
 }))
 
 async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor: Actor) {
-  const scope = actor.admin ? {} : { locationId: actor.id, method: 'pickup' }
+  if (!isLaboratory(actor) && (actor.role !== 'STORE' || !actor.locationId || actor.locationId === COZONAC_LAB.id)) {
+    throw new CozonacOperationError(403, 'Contul nu poate preda comenzile acestei locații.')
+  }
+  const scope = isLaboratory(actor) ? {} : { locationId: actor.locationId!, method: 'pickup' }
   const where = { ...scope, id: { in: ids } }
   const query = { where, orderBy: { number: 'asc' } } as const
   const orders = await tx.cozonacOrder.findMany(query)
@@ -297,8 +308,11 @@ router.post('/stock', operation(async (req, actor) => {
   if (kind !== 'set' && kind !== 'produce' && kind !== 'sell' && kind !== 'undo') {
     throw new CozonacOperationError(400, 'Operațiunea de stoc este invalidă.')
   }
-  if (kind === 'set' || kind === 'produce') adminOnly(actor)
-  if (!actor.admin && actor.id !== locationId) throw new CozonacOperationError(403, 'Poți modifica doar stocul cofetăriei tale.')
+  if (kind === 'set' || kind === 'produce') laboratoryOnly(actor)
+  const sale = kind === 'sell' || kind === 'undo'
+  if (sale && (actor.role !== 'STORE' || actor.locationId !== locationId)) {
+    throw new CozonacOperationError(403, 'Vânzările se înregistrează doar din contul cofetăriei tale.')
+  }
   if ((locationId === COZONAC_LAB.id && (kind === 'sell' || kind === 'undo')) || (locationId !== COZONAC_LAB.id && kind === 'produce')) {
     throw new CozonacOperationError(400, 'Operațiunea nu este disponibilă pentru locația selectată.')
   }
@@ -318,13 +332,12 @@ router.post('/stock', operation(async (req, actor) => {
       }
       return { balances: saved.result }
     }
-    await locationName(tx, locationId)
+    await locationName(tx, locationId, sale)
     return { balances: await updateBalances(tx, locationId, items, kind, actor, { requestId, requestHash }) }
   })
 }))
 
-router.get('/dispatch/:id', operation(async (req, actor) => {
-  adminOnly(actor)
+router.get('/dispatch/:id', requireOperationsView, operation(async (req) => {
   const id = readIdentifier(req.params.id, 'ID-ul transferului')
   const dispatch = await prisma.cozonacDispatch.findUnique({ where: { id } })
   if (!dispatch) throw new CozonacOperationError(404, 'Raportul nu a fost găsit.')

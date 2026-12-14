@@ -4,7 +4,8 @@ import type { Prisma } from '@prisma/client'
 import { Router, type Response } from 'express'
 import PDFDocument from 'pdfkit'
 import prisma from '../lib/prisma'
-import { requireOrderAdmin } from '../middleware/order-edit-session'
+import { requireLaboratory, requireOperationsView } from '../middleware/order-edit-session'
+import { reportDestination } from '../utils/cozonacOrders'
 import { pendingFreeShipments } from '../utils/cozonacBootstrap'
 
 type Item = { key: string; name: string; size: string; quantity: number }
@@ -152,7 +153,7 @@ function totals(items: Item[]) {
   return [...sums.values()].sort((a, b) => a.name.localeCompare(b.name, 'ro'))
 }
 
-router.use('/reports', requireOrderAdmin)
+router.use('/reports', requireOperationsView)
 
 router.get('/reports/archive', async (req, res, next) => {
   try {
@@ -184,10 +185,8 @@ router.get('/reports/inventory/:id', async (req, res, next) => {
       where: { id: req.params.id, kind: { in: ['set', 'produce'] } },
     })
     if (!movement) return res.status(404).json({ error: 'Documentul de inventar nu a fost găsit.' })
-    const store = movement.locationId === 'lab' ? null : await prisma.user.findUnique({
-      where: { id: movement.locationId }, select: { username: true },
-    })
-    const location = movement.locationId === 'lab' ? 'Laborator' : store?.username ?? 'Locație arhivată'
+    const site = await prisma.location.findUnique({ where: { id: movement.locationId }, select: { name: true } })
+    const location = site?.name ?? 'Locație arhivată'
     const operation = movement.kind === 'set' ? 'Stoc fizic înregistrat' : 'Producție adăugată'
     const timeLabel = inventoryFileTimestamp.format(movement.createdAt).replace(' ', '_').replace(/:/g, '-')
     renderPdf(res, `istoric_${timeLabel}.pdf`, pdf => {
@@ -246,7 +245,7 @@ router.get('/reports/dispatch/:id', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-router.post('/reports/delivery', async (req, res, next) => {
+router.post('/reports/delivery', requireLaboratory, async (req, res, next) => {
   try {
     const { locationId, ids, requestId, freeShipmentIds: shownLots } = req.body ?? {}
     if (!isReportId(locationId) || !Array.isArray(ids) || ids.length > MAX_SELECTED_ORDERS || !ids.every(isReportId)
@@ -349,7 +348,7 @@ router.get('/reports/delivery/:id', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-router.post('/reports/hour', async (req, res, next) => {
+router.post('/reports/hour', requireLaboratory, async (req, res, next) => {
   try {
     const { ids, requestId } = req.body ?? {}
     if (!Array.isArray(ids) || !ids.length || ids.length > MAX_SELECTED_ORDERS || new Set(ids).size !== ids.length
@@ -511,8 +510,8 @@ router.post('/reports/summary', async (req, res, next) => {
     for (const order of orders) {
       const hour = reportHour(order.pickupTime)
       const interval = hour === null ? 'Fără oră' : hourInterval(hour)
-      const key = JSON.stringify([order.pickupDay, hour, order.locationId])
-      const group = groups.get(key) ?? { day: order.pickupDay, label: `${interval}  •  ${order.locationName}`, orders: [] }
+      const key = JSON.stringify([order.pickupDay, hour, order.locationId, order.method])
+      const group = groups.get(key) ?? { day: order.pickupDay, label: `${interval}  •  ${reportDestination(order)}`, orders: [] }
       group.orders.push(order)
       groups.set(key, group)
     }
@@ -567,9 +566,9 @@ router.post('/reports/summary', async (req, res, next) => {
         const groupTotals = includeTotals ? [`${countItems(items)} buc.  •  ${sizeTotals(items)}`, formatItems(items)].filter(Boolean).join('\n') : ''
         box(pdf, group.label, groupStyle, groupTotals, includeOrders ? 45 : 0)
         if (includeOrders) for (const order of group.orders) {
-          const status = order.sentAt ? 'Trimis' : order.preparedAt ? 'Pregătit' : 'Nepregătit'
+          const status = order.deliveredAt ? 'Predat' : order.sentAt ? 'Trimis' : order.preparedAt ? 'Pregătit' : 'Nepregătit'
           const contents = formatItems(order.items as unknown as Item[])
-          box(pdf, `#${order.number}C  •  ${reportTime(order.pickupTime)}  •  ${status}`, flagStyle(!!order.sentAt),
+          box(pdf, `#${order.number}C  •  ${reportTime(order.pickupTime)}  •  ${status}`, flagStyle(!!order.sentAt || !!order.deliveredAt),
             [order.clientName, contents].filter(Boolean).join('  •  '))
         }
       }

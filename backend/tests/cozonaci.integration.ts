@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { PrismaClient } from '@prisma/client'
 import bcrypt from 'bcrypt'
+import { parseCozonacItems } from '../src/utils/cozonacOrders'
 
 const base = process.env.LBB_TEST_API
 const db = process.env.DATABASE_URL
 
-test('cozonaci on PostgreSQL: duplicate submissions, active orders and delivery-sheet allocation', { skip: !base }, async t => {
+test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions and delivery-sheet allocation', { skip: !base }, async t => {
   assert.ok(base && /^http:\/\/127\.0\.0\.1:\d+\/api$/.test(base))
   assert.ok(db && /^postgresql:\/\/[^/]+@127\.0\.0\.1:\d+\/lbb_verify\w*(\?|$)/.test(db))
   const prisma = new PrismaClient()
@@ -17,34 +18,101 @@ test('cozonaci on PostgreSQL: duplicate submissions, active orders and delivery-
   })
   const { createSession } = await import('../src/middleware/order-edit-session')
   const password = await bcrypt.hash(randomUUID(), 4)
-  const existing = await prisma.user.findUnique({ where: { username: 'admin' } })
-  const adminUser = existing ?? await prisma.user.create({ data: { username: 'admin', password } })
-  const shop = await prisma.user.create({ data: { username: 'SHOP-C-' + randomUUID(), password, isDeliveryLocation: true } })
-  const locationId = shop.id
+  const adminUser = await prisma.user.findFirstOrThrow({ where: { role: 'ADMIN' } })
+  const existingLab = await prisma.user.findFirst({ where: { role: 'LABORATORY' } })
+  const labUser = existingLab ?? await prisma.user.upsert({
+    where: { username: 'LABORATOR' }, update: {},
+    create: { username: 'LABORATOR', password, role: 'LABORATORY', locationId: 'lab' },
+  })
+  assert.equal(labUser.role, 'LABORATORY')
+  assert.equal(labUser.locationId, 'lab')
+  const location = await prisma.location.create({ data: { name: 'SHOP-C-' + randomUUID(), isDeliveryLocation: true } })
+  const locationId = location.id
+  const shop = await prisma.user.create({ data: { username: 'CASHIER-' + randomUUID(), password, role: 'STORE', locationId } })
   const admin = await createSession(adminUser, 'admin')
+  const lab = await createSession(labUser, 'store')
   const store = await createSession(shop, 'store')
+  // Isolate central stock so other tests can reuse the same laboratory and product catalog.
+  const [product] = parseCozonacItems([{ name: randomUUID(), size: 'small', quantity: 1 }])
+  const directId = randomUUID()
+  const courierId = randomUUID()
+  const shipmentId = randomUUID()
   t.after(async () => {
-    await fetch(base + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + admin } })
+    for (const token of [admin, lab, store]) {
+      await fetch(base + '/auth/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + token } })
+    }
+    await prisma.cozonacOrder.deleteMany({ where: { requestId: { in: [directId, courierId] } } })
+    await prisma.cozonacDispatch.deleteMany({ where: { requestId: shipmentId } })
+    await prisma.cozonacBalance.deleteMany({ where: { locationId: 'lab', key: product.key } })
+    await prisma.cozonacMovement.deleteMany({ where: { locationId: 'lab', items: { path: ['0', 'key'], equals: product.key } } })
     await prisma.cozonacOrder.deleteMany({ where: { locationId } })
     await prisma.cozonacDispatch.deleteMany({ where: { locationId, freeSheetId: { not: null } } })
     await prisma.cozonacDispatch.deleteMany({ where: { locationId } })
     await prisma.cozonacBalance.deleteMany({ where: { locationId } })
     await prisma.cozonacMovement.deleteMany({ where: { locationId } })
-    await prisma.user.delete({ where: { id: locationId } })
-    if (!existing) await prisma.user.delete({ where: { id: adminUser.id } })
+    await prisma.user.delete({ where: { id: shop.id } })
+    await prisma.location.delete({ where: { id: locationId } })
+    if (!existingLab) await prisma.user.delete({ where: { id: labUser.id } })
     await prisma.$disconnect()
   })
   const items = [{ key: 'fistic', name: 'Fistic', size: 'small', quantity: 1 }]
   const sale = { requestId: randomUUID(), locationId, kind: 'sell', items }
+  assert.equal((await call('/stock', admin, sale)).status, 403)
+  assert.equal((await call('/stock', lab, sale)).status, 403)
   const sales = await Promise.all([call('/stock', store, sale), call('/stock', store, sale)])
   assert.deepEqual(sales.map(res => res.status), [200, 200])
   assert.deepEqual(await sales[0].json(), await sales[1].json())
   assert.equal((await prisma.cozonacBalance.findFirstOrThrow({ where: { locationId } })).quantity, -1)
   assert.equal(await prisma.cozonacMovement.count({ where: { locationId } }), 1)
   assert.equal((await call('/stock', store, { ...sale, kind: 'undo' })).status, 409)
+  assert.equal((await call('/stock', store, { ...sale, kind: 'undo', requestId: randomUUID() })).status, 200)
+
+  // A location ID can never be substituted with the operator's login ID.
+  await assert.rejects(prisma.$transaction(async tx => {
+    await tx.cozonacBalance.create({ data: { locationId: labUser.id, key: product.key, name: product.name, size: product.size } })
+    throw new Error('PostgreSQL accepted a second balance under the LABORATOR account ID')
+  }), { code: 'P2003' })
 
   const pickupDay = '2099-12-24'
   const order = { requestId: randomUUID(), clientName: 'Demo', phone: '0700000000', method: 'pickup', locationId, pickupDay, pickupTime: '10:30', items }
+  assert.equal((await call('/orders', admin, order)).status, 403)
+  assert.equal((await call('/orders/bulk', admin, { orders: [order] })).status, 403)
+  const central = { ...order, locationId: 'lab', requestId: directId, items: [product] }
+  const production = { locationId: 'lab', requestId: randomUUID(), kind: 'produce', items: [{ ...product, quantity: 4 }] }
+  for (const token of [admin, store]) assert.equal((await call('/stock', token, production)).status, 403)
+  for (const kind of ['sell', 'undo']) {
+    const result = await call('/stock', lab, { ...production, kind, requestId: randomUUID() })
+    assert.equal(result.status, 403)
+  }
+  const balance = () => prisma.cozonacBalance.findUniqueOrThrow({ where: { locationId_key: { locationId: 'lab', key: product.key } } })
+  const direct = await call('/orders', lab, central)
+  assert.equal(direct.status, 201)
+  const { id } = await direct.json()
+  const dispatchRequest = { locationId: 'lab', ids: [id], requestId: shipmentId }
+  assert.equal((await call('/dispatch', lab, dispatchRequest)).status, 409)
+  assert.equal((await call('/allocate', lab, dispatchRequest)).status, 400)
+  assert.equal((await call('/deliver', store, { id })).status, 404)
+  assert.equal((await call('/deliver', admin, { id })).status, 403)
+  assert.equal((await call('/deliver', lab, { id })).status, 409)
+  assert.equal((await prisma.cozonacOrder.findUniqueOrThrow({ where: { id } })).deliveredAt, null)
+  assert.equal((await call('/stock', lab, production)).status, 200)
+  assert.equal((await balance()).quantity, 4)
+  const handovers = await Promise.all([call('/deliver', lab, { id }), call('/deliver', lab, { id })])
+  assert.deepEqual(handovers.map(result => result.status), [200, 200])
+  const handedOver = await handovers[0].json()
+  assert.deepEqual(handedOver, await handovers[1].json())
+  assert.ok(handedOver.deliveredAt)
+  assert.equal(handedOver.sentAt, null)
+  assert.equal((await balance()).quantity, 3)
+  const courier = await call('/orders', store, { ...central, requestId: courierId, method: 'delivery', address: 'Str. Test 1' })
+  assert.equal(courier.status, 201)
+  const courierOrder = await courier.json()
+  assert.equal(courierOrder.locationId, handedOver.locationId)
+  assert.equal((await call('/deliver', lab, { id: courierOrder.id })).status, 409)
+  assert.equal((await call('/dispatch', lab, { ...dispatchRequest, ids: [courierOrder.id] })).status, 200)
+  assert.equal((await call('/deliver', lab, { id: courierOrder.id })).status, 200)
+  assert.equal((await balance()).quantity, 2)
+
   const saved = await Promise.all([call('/orders', store, order), call('/orders', store, order)])
   assert.deepEqual(saved.map(res => res.status).sort(), [200, 201])
   assert.deepEqual(await saved[0].json(), await saved[1].json())
@@ -53,14 +121,14 @@ test('cozonaci on PostgreSQL: duplicate submissions, active orders and delivery-
   assert.equal((await changed.json()).savedOrder.items[0].quantity, 1)
   for (let batch = 0; batch < 10; batch++) {
     const orders = Array.from({ length: 100 }, () => ({ ...order, requestId: randomUUID() }))
-    assert.equal((await call('/orders/bulk', admin, { orders })).status, 201)
+    assert.equal((await call('/orders/bulk', lab, { orders })).status, 201)
     if (batch === 0) {
-      assert.equal((await call('/orders/bulk', admin, { orders })).status, 200)
+      assert.equal((await call('/orders/bulk', lab, { orders })).status, 200)
       orders[0].clientName = 'Changed'
-      assert.equal((await call('/orders/bulk', admin, { orders })).status, 409)
+      assert.equal((await call('/orders/bulk', lab, { orders })).status, 409)
     }
   }
-  const dispatch = { locationId, locationName: shop.username, createdById: adminUser.id }
+  const dispatch = { locationId, locationName: location.name, createdById: labUser.id }
   const old = await prisma.cozonacDispatch.create({ data: {
     ...dispatch, requestId: randomUUID(), snapshot: { type: 'shipment', orders: [], freeItems: items },
   } })
@@ -69,7 +137,11 @@ test('cozonaci on PostgreSQL: duplicate submissions, active orders and delivery-
   })) })
 
   const path = '/bootstrap?from=' + pickupDay + '&to=' + pickupDay
-  const first = await call(path, admin)
+  const adminView = await call(path, admin)
+  assert.equal(adminView.status, 200)
+  const adminData = await adminView.json()
+  assert.equal(adminData.balances.find((row: { key: string }) => row.key === product.key).quantity, 2)
+  const first = await call(path, lab)
   assert.equal(first.status, 200)
   const text = await first.text()
   const data = JSON.parse(text)
@@ -80,12 +152,13 @@ test('cozonaci on PostgreSQL: duplicate submissions, active orders and delivery-
   assert.equal(data.dispatches, undefined)
   assert.equal(data.movements, undefined)
   const poll = path + '&version=' + data.version
-  const unchanged = await call(poll, admin)
+  const unchanged = await call(poll, lab)
   assert.equal(unchanged.status, 204)
   assert.equal(await unchanged.text(), '')
   t.diagnostic('Cozonac bootstrap, ' + data.orders.length + ' active orders and 200 newer shipments, uncompressed JSON ' + Buffer.byteLength(text) + ' bytes. Unchanged refresh 0 bytes.')
+  assert.equal((await call('/prepared', admin, { ids: ids.slice(0, 1) })).status, 403)
   for (const [amount, status] of [[99, 200], [100, 200], [101, 400]]) {
-    assert.equal((await call('/prepared', admin, { ids: ids.slice(0, amount) })).status, status)
+    assert.equal((await call('/prepared', lab, { ids: ids.slice(0, amount) })).status, status)
   }
   const archive = await call('/reports/archive?type=shipment', admin)
   assert.equal(archive.status, 200)
@@ -94,11 +167,12 @@ test('cozonaci on PostgreSQL: duplicate submissions, active orders and delivery-
   assert.ok(page.next)
   assert.equal(page.reports[0].snapshot, undefined)
   const sheet = { locationId, ids: [], freeShipmentIds: [old.id], requestId: randomUUID() }
-  const sheets = await Promise.all([call('/reports/delivery', admin, sheet), call('/reports/delivery', admin, { ...sheet, requestId: randomUUID() })])
+  assert.equal((await call('/reports/delivery', admin, sheet)).status, 403)
+  const sheets = await Promise.all([call('/reports/delivery', lab, sheet), call('/reports/delivery', lab, { ...sheet, requestId: randomUUID() })])
   assert.deepEqual(sheets.map(res => res.status).sort(), [201, 409])
   const linked = await prisma.cozonacDispatch.findUniqueOrThrow({ where: { id: old.id } })
   assert.equal(linked.freeSheetId, (await sheets.find(res => res.status === 201)!.json()).id)
-  const updated = await call(poll, admin)
+  const updated = await call(poll, lab)
   assert.equal(updated.status, 200)
   assert.deepEqual(lots(await updated.json()), [])
 })

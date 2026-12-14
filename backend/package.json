@@ -14,6 +14,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
     "prisma:seed": "tsx prisma/seed.ts",
+    "lab:recover": "tsx prisma/seed.ts --recover-lab",
     "admin:recover": "tsx prisma/seed.ts --recover-admin",
     "db:deploy": "node scripts/deploy-db.js"
   },

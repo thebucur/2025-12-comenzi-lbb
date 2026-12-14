@@ -32,7 +32,7 @@ export const login = async (req: Request, res: Response) => {
 
     // Admin user must not login from main frontend (wizard) - only via admin panel
     const loginContext = req.body?.loginContext
-    const isAdmin = user.username.toLowerCase() === 'admin'
+    const isAdmin = user.role === 'ADMIN'
     if (isAdmin && loginContext !== 'admin') {
       return res.status(403).json({
         error: 'Autentificarea utilizatorului admin nu este permisă din aplicația principală.'

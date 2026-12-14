@@ -1,14 +1,9 @@
 import axios from 'axios'
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import api, { storeSession } from '../services/api'
+import api from '../services/api'
+import { storeSession } from '../services/session'
 
-type LoginProps = {
-  onLoginSuccess?: () => void
-}
-
-function Login({ onLoginSuccess }: LoginProps) {
-  const navigate = useNavigate()
+function Login() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -19,30 +14,11 @@ function Login({ onLoginSuccess }: LoginProps) {
     setError('')
     setLoading(true)
 
-    // Block admin login from main app - admin must use /admin panel
-    if (username.trim().toLowerCase() === 'admin') {
-      setError('Autentificarea utilizatorului admin nu este permisă din aplicația principală.')
-      setLoading(false)
-      return
-    }
-
     try {
       const response = await api.post('/auth/login', { username, password })
-      const { user, orderEditToken } = response.data
-
-      // Store authentication info
-      localStorage.setItem('authToken', user.username)
-      localStorage.setItem('userId', user.id)
-      storeSession(false, orderEditToken)
-
-      // Fetch global configuration
-      const configResponse = await api.get('/auth/config')
-      localStorage.setItem('globalConfig', JSON.stringify(configResponse.data))
-
-      onLoginSuccess?.()
-
-      // Redirect to wizard
-      navigate('/')
+      if (!storeSession(false, response.data)) {
+        setError('Pentru preluarea comenzilor folosește un cont de cofetărie sau de laborator.')
+      }
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
         setError(err.response?.data?.error || 'Eroare la autentificare')

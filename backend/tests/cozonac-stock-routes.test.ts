@@ -4,13 +4,14 @@ import { Socket } from 'node:net'
 import test from 'node:test'
 import express, { type Request } from 'express'
 import type { CozonacBalance, CozonacMovement } from '@prisma/client'
+import { cozonacLocations, cozonacUser } from './cozonac-fixtures'
 
 test('a lost stock response is replayed once, even after another sale changes the balance', async t => {
   const balances = new Map<string, CozonacBalance>()
   const movements: CozonacMovement[] = []
   const tx = {
     $queryRaw: async () => [],
-    user: { findFirst: async () => ({ username: 'CARAIMAN' }) },
+    location: cozonacLocations,
     cozonacBalance: {
       findMany: async ({ where }: { where: { locationId: string } }) =>
         [...balances.values()].filter(row => row.locationId === where.locationId),
@@ -34,8 +35,7 @@ test('a lost stock response is replayed once, even after another sale changes th
   t.after(() => { singleton.prisma = previous })
   const { default: router } = await import('../src/routes/cozonac-operations.routes')
   const app = express().use((req, _res, next) => {
-    const user = req.header('x-test-user')!
-    req.user = { id: user, username: user }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use(router)
   const request = (body: object, user = 'shop') => new Promise<{ status: number; body: any }>(resolve => {
@@ -63,13 +63,25 @@ test('a lost stock response is replayed once, even after another sale changes th
   assert.equal((await request({ ...sale, requestId: undefined })).status, 400)
   assert.equal((await request({ ...sale, items: [{ key: 'fistic', quantity: 1 }] })).status, 409)
   assert.equal((await request({ ...sale, kind: 'undo' })).status, 409)
-  assert.equal((await request(sale, 'admin')).status, 409)
-  assert.equal((await request(sale, 'other-shop')).status, 403)
+  assert.equal((await request(sale, 'colleague')).status, 409)
+  for (const kind of ['sell', 'undo']) {
+    for (const account of ['admin', 'laboratory', 'other-shop', 'unassigned']) {
+      assert.equal((await request({ ...sale, kind }, account)).status, 403)
+    }
+    const central = { ...sale, locationId: 'lab', kind, requestId: 'central-' + kind }
+    assert.equal((await request(central, 'laboratory')).status, 403)
+    const disabled = { ...sale, locationId: 'pickup-only', kind, requestId: 'disabled-' + kind }
+    assert.equal((await request(disabled, 'pickup-only')).status, 403)
+  }
+  assert.equal(movements.length, 2)
   for (const kind of ['undo', 'set', 'produce']) {
     const payload = { ...sale, locationId: kind === 'produce' ? 'lab' : 'shop', kind, requestId: kind }
-    const result = await request(payload, 'admin')
+    assert.equal((await request(payload, 'admin')).status, 403)
+    if (kind !== 'undo') assert.equal((await request(payload, 'shop')).status, 403)
+    const account = kind === 'undo' ? 'shop' : 'laboratory'
+    const result = await request(payload, account)
     assert.equal(result.status, 200)
-    assert.deepEqual(await request(payload, 'admin'), result)
+    assert.deepEqual(await request(payload, account), result)
   }
   assert.equal(movements.length, 5)
   assert.equal(balances.get('labfistic')?.quantity, 2)

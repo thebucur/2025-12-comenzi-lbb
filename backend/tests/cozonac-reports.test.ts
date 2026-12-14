@@ -3,6 +3,7 @@ import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
 import test from 'node:test'
 import express, { type NextFunction, type Request, type Response } from 'express'
+import { cozonacLocations, cozonacUser } from './cozonac-fixtures'
 
 test('selected-order PDF ignores legacy filters and rejects incomplete or invalid selections', { timeout: 5000 }, async t => {
   const rows = ['first', 'second'].map((id, index) => ({
@@ -18,7 +19,7 @@ test('selected-order PDF ignores legacy filters and rejects incomplete or invali
   const previous = singleton.prisma
   singleton.prisma = {
     $connect: async () => {}, $disconnect: async () => {},
-    user: { findUnique: async () => ({ username: 'CARAIMAN' }) },
+    location: cozonacLocations,
     cozonacDispatch: { findMany: async ({ where }: { where: Record<string, unknown> }) => {
       shipmentQueries.push(where)
       return [{ id: 'shipment-1', locationName: 'CARAIMAN', createdAt: new Date('2026-12-24T13:05:00Z'),
@@ -38,8 +39,7 @@ test('selected-order PDF ignores legacy filters and rejects incomplete or invali
 
   const { default: router } = await import('../src/routes/cozonac-reports.routes')
   const app = express().use((req, _res, next) => {
-    const user = req.header('x-test-user') ?? 'admin'
-    req.user = { id: user, username: user }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use('/cozonaci', router).use((error: Error, _req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) return res.end(error.stack)
@@ -68,10 +68,12 @@ test('selected-order PDF ignores legacy filters and rejects incomplete or invali
 
   const selected = { orderIds: ['second'], from: '2000-01-01', to: '2000-12-31', hours: [6], locationIds: ['other-site'], includeOrders: true, includeTotals: true }
   assert.equal((await request(selected, 'staff')).status, 403)
+  assert.equal((await request({ requestId: 'new-hour', ids: ['first'] }, 'admin', '/hour')).status, 403)
   const pdf = await request(selected)
   assert.equal(pdf.status, 200, pdf.status !== 200 ? pdf.output : undefined)
   assert.match(pdf.output, /%PDF-1\.3/)
   assert.deepEqual(queries[0], { id: { in: ['second'] } })
+  assert.equal((await request(selected, 'laboratory')).status, 200)
 
   for (const orderIds of [[], ['first', 'first'], [false], [' '], ['first\0']]) {
     assert.equal((await request({ ...selected, orderIds })).status, 400)
@@ -90,4 +92,12 @@ test('selected-order PDF ignores legacy filters and rejects incomplete or invali
   assert.equal(inventory.status, 200)
   assert.equal(inventory.disposition, 'inline; filename="istoric_2026-12-13_23-59-37.pdf"')
   assert.match(inventory.output, /%PDF-1\.3/)
+})
+
+test('courier and direct lab pickup use distinct report headings even at the same hour', async () => {
+  const { reportDestination } = await import('../src/utils/cozonacOrders')
+  const lab = { locationId: 'lab', locationName: 'LABORATOR' }
+  assert.equal(reportDestination({ ...lab, method: 'pickup' }), 'LABORATOR · Ridicare')
+  assert.equal(reportDestination({ ...lab, method: 'delivery' }), 'LABORATOR · Curier')
+  assert.equal(reportDestination({ locationId: 'shop', locationName: 'AFI', method: 'pickup' }), 'AFI')
 })

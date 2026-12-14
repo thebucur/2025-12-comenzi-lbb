@@ -12,12 +12,13 @@ const documents = {
 type ArchiveType = keyof typeof documents
 type Report = { id: string; createdAt: string; locationName: string; pickupDay?: string; hour?: number | null }
 
-function Archive({ type, busy, download }: {
+function Archive({ admin, type, busy, download }: {
+  admin: boolean
   type: ArchiveType
   busy: boolean
   download: (path: string) => Promise<void>
 }) {
-  const { rows, next, loading, error, load } = usePagedHistory<Report>('reports/archive', type)
+  const { rows, next, loading, error, load } = usePagedHistory<Report>('reports/archive', type, admin)
   const { path, action } = documents[type]
   return <div className="space-y-2">
     {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
@@ -37,7 +38,7 @@ function Archive({ type, busy, download }: {
   </div>
 }
 
-export default function CozonacReports({ from, to, sites }: { from: string; to: string; sites: CozonacLocation[] }) {
+export default function CozonacReports({ admin, from, to, sites }: { admin: boolean; from: string; to: string; sites: CozonacLocation[] }) {
   const [printLocations, setPrintLocations] = useState<string[]>([])
   const [printHours, setPrintHours] = useState<string[]>([])
   const [reportFrom, setReportFrom] = useState<string>()
@@ -53,7 +54,7 @@ export default function CozonacReports({ from, to, sites }: { from: string; to: 
   async function download(path: string, payload?: object) {
     setBusy(true)
     setError('')
-    try { await openPdf(path, payload) }
+    try { await openPdf(path, admin, payload) }
     catch { setError('Documentul nu s-a putut descărca. Încearcă din nou.') }
     finally { setBusy(false) }
   }
@@ -100,6 +101,6 @@ export default function CozonacReports({ from, to, sites }: { from: string; to: 
           aria-pressed={type === key} onClick={() => setType(key)}>{documents[key].label}</button>
       ))}
     </div>
-    <Archive key={type} type={type} busy={busy} download={download} />
+    <Archive key={type} admin={admin} type={type} busy={busy} download={download} />
   </>
 }

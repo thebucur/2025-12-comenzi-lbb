@@ -382,7 +382,7 @@ function Screen4Finalizare() {
           <div className="bg-primary/50 p-4 rounded-2xl">
             <p className="text-sm text-secondary/60 mb-1">Metodă</p>
             <p className="font-bold text-secondary">
-              {order.deliveryMethod === 'ridicare' ? '🏪 Ridicare din cofetărie' : '🚚 Livrare la adresă'}
+              {order.deliveryMethod === 'ridicare' ? '🏪 Ridicare' : '🚚 Livrare la adresă'}
             </p>
           </div>
           

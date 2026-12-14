@@ -1,3 +1,5 @@
+import type { UserRole } from '../../services/session'
+
 export type CozonacSize = 'large' | 'small'
 export type CozonacMethod = 'pickup' | 'delivery'
 
@@ -51,7 +53,10 @@ export type CozonacMovement = {
 
 export type FreeShipment = { id: string; locationId: string }
 
+export type CozonacRole = UserRole
+
 export type CozonacBootstrap = {
+  role: CozonacRole
   admin: boolean
   staffNames?: string[]
   ownLocationId: string | null
@@ -76,6 +81,7 @@ export type CozonacCake = {
 }
 
 export type CozonacAdminPanelProps = {
+  admin: boolean
   data: CozonacBootstrap
   refresh: () => Promise<void>
   from: string

@@ -3,6 +3,7 @@ import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
 import test from 'node:test'
 import express, { type NextFunction, type Request, type Response } from 'express'
+import { cozonacLocations, cozonacUser } from './cozonac-fixtures'
 
 const at = new Date('2026-12-24T11:00:00Z')
 const pickup = {
@@ -11,7 +12,7 @@ const pickup = {
   dispatchId: 'batch' as string | null, printedAt: at as Date | null,
 }
 
-test('shipping does not imply preparation, and admin can reverse shipment stock effects', async t => {
+test('shipping does not imply preparation, and the laboratory can reverse shipment stock effects', async t => {
   const rows = new Map(Object.entries({
     draft: { ...pickup, sentAt: null, sentFrom: null, dispatchId: null, printedAt: null },
     labPending: pickup,
@@ -21,6 +22,7 @@ test('shipping does not imply preparation, and admin can reverse shipment stock 
     courier: { ...pickup, locationId: 'lab', method: 'delivery', deliveredAt: at },
     unknownSource: { ...pickup, sentFrom: null },
     localDraft: { ...pickup, preparedAt: null, sentAt: null, sentFrom: null, dispatchId: null, printedAt: null },
+    direct: { ...pickup, locationId: 'lab', sentAt: null, sentFrom: null, dispatchId: null, printedAt: null },
   }).map(([id, order], index) => [id, {
     ...order, id, number: index + 1, items: [{ key: 'ncsr', name: 'NCSR', size: 'large', quantity: id === 'localDraft' ? 1 : index + 1 }],
   }]))
@@ -32,7 +34,7 @@ test('shipping does not imply preparation, and admin can reverse shipment stock 
     && (where.sentAt === undefined || (where.sentAt === null) === (order.sentAt === null)))
   const tx = {
     $queryRaw: async () => [],
-    user: { findFirst: async () => ({ username: 'CARAIMAN' }) },
+    location: cozonacLocations,
     cozonacDispatch: {
       findUnique: async () => null,
       create: async ({ data }: { data: { requestId: string } }) => ({ ...data, id: data.requestId }),
@@ -64,12 +66,11 @@ test('shipping does not imply preparation, and admin can reverse shipment stock 
   t.after(() => { singleton.prisma = originalPrisma })
   const { default: router } = await import('../src/routes/cozonac-operations.routes')
   const app = express().use((req, _res, next) => {
-    const user = req.header('x-test-user') ?? 'admin'
-    req.user = { id: user, username: user }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use('/cozonaci', router).use((_req, res) => res.status(404).json({ error: 'Rută indisponibilă.' }))
     .use((error: Error, _req: Request, res: Response, _next: NextFunction) => res.status(500).json({ error: error.message }))
-  const request = (path: string, value: unknown, user = 'admin') => new Promise<{ status: number; body: any }>(resolve => {
+  const request = (path: string, value: unknown, user = 'laboratory') => new Promise<{ status: number; body: any }>(resolve => {
     const req = new IncomingMessage(new Socket()) as Request
     req.method = 'POST'
     req.url = `/cozonaci${path}`
@@ -83,13 +84,23 @@ test('shipping does not imply preparation, and admin can reverse shipment stock 
     app(req, res)
   })
 
+  for (const account of ['shop', 'admin']) {
+    assert.equal((await request('/prepared', { ids: ['draft'] }, account)).status, 403)
+    assert.equal((await request('/unship', { ids: ['labPending'] }, account)).status, 403)
+    for (const path of ['/dispatch', '/allocate']) {
+      assert.equal((await request(path, { locationId: 'shop', ids: ['draft'], requestId: 'denied' }, account)).status, 403)
+    }
+  }
+  const direct = { locationId: 'lab', ids: ['direct'], requestId: 'pickup-at-lab' }
+  assert.equal((await request('/dispatch', direct)).status, 409)
+  assert.equal((await request('/allocate', direct)).status, 400)
+  assert.equal(rows.get('direct')!.sentAt, null)
   assert.equal((await request('/prepared', { ids: ['draft', 'labPending'], prepared: false })).status, 409)
   assert.equal(rows.get('draft')!.preparedAt, at)
   assert.equal((await request('/prepared', { ids: ['draft'], prepared: false })).body.orders[0].preparedAt, null)
   assert.equal((await request('/prepared', { ids: ['draft'], prepared: 'false' })).status, 400)
   assert.ok((await request('/prepared', { ids: ['draft'] })).body.orders[0].preparedAt)
 
-  assert.equal((await request('/unship', { ids: ['labPending'] }, 'staff')).status, 403)
   assert.equal((await request('/unship', { ids: ['labPending', 'unknownSource'] })).status, 409)
   assert.equal(movements.length, 0)
   const ids = ['draft', 'labPending', 'labDelivered', 'localPending', 'localDelivered', 'courier']
@@ -111,7 +122,6 @@ test('shipping does not imply preparation, and admin can reverse shipment stock 
 
   const ship = { locationId: 'shop', ids: ['draft'], requestId: 'new-lab-shipment' }
   assert.equal((await request('/prepared', { ids: ['draft'], prepared: false })).status, 200)
-  assert.equal((await request('/dispatch', ship, 'shop')).status, 403)
   assert.equal((await request('/dispatch', ship)).status, 200)
   assert.ok(rows.get('draft')!.sentAt)
   assert.equal(rows.get('draft')!.preparedAt, null)

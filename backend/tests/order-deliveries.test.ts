@@ -36,7 +36,7 @@ before(async t => {
   controllers = await import('../src/controllers/orders.controller')
   const { default: router } = await import('../src/routes/cozonac-orders.routes')
   app = express().use((req, _res, next) => {
-    req.user = { id: 'admin', username: 'admin' }
+    req.user = { id: 'admin', username: 'admin', role: 'ADMIN', locationId: 'lab' }
     next()
   }).use(router)
 })

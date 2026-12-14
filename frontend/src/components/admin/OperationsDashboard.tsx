@@ -1,6 +1,5 @@
-import { startEntry } from '../../services/session'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useSearchParams } from 'react-router-dom'
 import axios from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
 import { getTodayString, formatBucharestDate } from '../../utils/date'
@@ -110,22 +109,11 @@ function UsualOrders() {
 
 export default function OperationsDashboard() {
   const [params, setParams] = useSearchParams()
-  const [openingEntry, setOpeningEntry] = useState(false)
-  const [entryError, setEntryError] = useState('')
   const tab = params.get('tab') === 'cozonaci' ? 'cozonaci' : 'ordinary'
   const button = (isActive: boolean) => `${isActive ? 'btn-active' : 'btn-neumorphic text-secondary'} rounded-xl px-4 py-3 text-sm font-bold`
 
-  async function openOrderEntry() {
-    setEntryError('')
-    setOpeningEntry(true)
-    try {
-      const { data } = await api.post<{ userId: string; username: string; orderEditToken: string }>('/auth/order-entry', {}, orderEditAuthorization(true))
-      startEntry(data)
-      window.location.assign('/')
-    } catch (error) {
-      setEntryError(axios.isAxiosError(error) ? error.response?.data?.error ?? 'Preluarea comenzilor nu s-a putut deschide.' : 'Preluarea comenzilor nu s-a putut deschide.')
-      setOpeningEntry(false)
-    }
+  if (params.has('new') || params.has('protocol') || params.has('cake')) {
+    return <Navigate replace to={tab === 'cozonaci' ? '/operatiuni?tab=cozonaci' : '/operatiuni'} />
   }
 
   return <div className="min-h-screen bg-primary">
@@ -135,17 +123,11 @@ export default function OperationsDashboard() {
       </header>
       <nav className="flex flex-wrap gap-2" aria-label="Rubrici dashboard">
         <button type="button" aria-pressed={tab === 'ordinary'} className={button(tab === 'ordinary')} onClick={() => setParams({})}>Comenzi de trimis</button>
-        <button type="button" aria-pressed={tab === 'cozonaci'} className={button(tab === 'cozonaci')} onClick={() => setParams({ tab: 'cozonaci' })}>Cozonaci de Crăciun</button>
+        <button type="button" aria-pressed={tab === 'cozonaci'} className={button(tab === 'cozonaci')} onClick={() => setParams({ tab: 'cozonaci' })}>Statistici cozonaci</button>
       </nav>
       {tab === 'ordinary' ? <UsualOrders /> : <CozonacDashboard admin />}
       <footer className="space-y-3 border-t border-secondary/15 pb-2 pt-4">
-        {entryError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-red-900">{entryError}</p>}
         <nav className="flex flex-wrap gap-2" aria-label="Acțiuni de administrare">
-          <button type="button" className={button(false) + ' disabled:opacity-50'} onClick={() => void openOrderEntry()} disabled={openingEntry}>
-            {openingEntry ? 'Se deschide…' : 'Preluare comenzi'}
-          </button>
-          <Link className={button(false)} to="?tab=cozonaci&new=1">Preluare cozonaci</Link>
-          {tab === 'cozonaci' && <Link className={button(false)} to="?tab=cozonaci&protocol=1">Comenzi protocol rapide</Link>}
           <Link className={button(false)} to="/dashboard">Înapoi la administrare</Link>
         </nav>
       </footer>

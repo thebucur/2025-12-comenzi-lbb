@@ -7,7 +7,7 @@ export function OrderMethodCards({ value, onChange }: { value: Method | null; on
     <h3 className="mb-6 text-xl font-bold text-secondary"><span aria-hidden="true">📦 </span>Metodă de primire</h3>
     <div className="grid gap-6 md:grid-cols-2">
       {([
-        { method: 'pickup', icon: '🏪', label: 'Ridicare din cofetărie' },
+        { method: 'pickup', icon: '🏪', label: 'Ridicare din cofetărie sau laborator' },
         { method: 'delivery', icon: '🚚', label: 'Livrare la adresă' },
       ] as const).map(({ method, icon, label }) => (
         <button key={method} type="button" aria-pressed={value === method} onClick={() => onChange(method)}
@@ -26,7 +26,7 @@ export function OrderPickupCards({ locations, value, onChange, children }: {
   onChange: (id: string) => void
   children?: ReactNode
 }) {
-  return <fieldset className="card-neumorphic min-w-0" aria-label="Cofetăria">
+  return <fieldset className="card-neumorphic min-w-0" aria-label="Locația de ridicare">
     <h3 className="mb-6 text-xl font-bold text-secondary"><span aria-hidden="true">📍 </span>Locație ridicare</h3>
     <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
       {locations.map(({ id, name }) => (

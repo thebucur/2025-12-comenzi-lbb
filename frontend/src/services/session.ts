@@ -1,43 +1,67 @@
-type Entry = { username: string; userId: string; orderEditToken: string }
-const entryKey = 'lbb:order-entry'
+export type UserRole = 'ADMIN' | 'LABORATORY' | 'STORE'
+type Session = {
+  user: { id: string; username: string; role: UserRole; locationId: string | null }
+  orderEditToken: string
+}
 
-export function entrySession(): Entry | null {
-  const raw = sessionStorage.getItem(entryKey)
-  if (!raw) return null
-  if (localStorage.getItem('adminOrderEditToken')) {
-    try { return JSON.parse(raw) as Entry } catch { /* discard invalid session */ }
+const sessionKey = (admin: boolean) => admin ? 'lbb:admin-session' : 'lbb:order-session'
+
+// Older sessions predate role checks, including administrator-delegated order entry.
+export function removeLegacySessions() {
+  sessionStorage.removeItem('lbb:order-entry')
+  sessionStorage.removeItem('lbbLocalTestUser')
+  for (const key of ['adminOrderEditToken', 'adminAuthToken', 'adminOrderEditing',
+    'authToken', 'orderEditToken', 'orderEditing', 'userId', 'currentUploadSession']) {
+    localStorage.removeItem(key)
   }
-  sessionStorage.removeItem(entryKey)
+}
+
+function validSession(session: Session | null, admin: boolean): session is Session {
+  const user = session?.user
+  return !!user && typeof user.id === 'string' && !!user.id && typeof user.username === 'string' && !!user.username &&
+    typeof session.orderEditToken === 'string' && !!session.orderEditToken &&
+    (admin ? user.role === 'ADMIN' : user.role === 'STORE' || user.role === 'LABORATORY')
+}
+
+export function storeSession(admin: boolean, response: Session & { adminAccess: boolean }) {
+  if (!validSession(response, admin) || response.adminAccess !== admin) return false
+  const { id, username, role, locationId } = response.user
+  localStorage.setItem(sessionKey(admin), JSON.stringify({
+    user: { id, username, role, locationId }, orderEditToken: response.orderEditToken,
+  }))
+  window.dispatchEvent(new Event(admin ? 'adminAuthChange' : 'authChange'))
+  return true
+}
+
+function readSession(admin: boolean) {
+  const raw = localStorage.getItem(sessionKey(admin))
+  if (!raw) return null
+  try {
+    const session = JSON.parse(raw)
+    if (validSession(session, admin)) return session
+  } catch { /* discard malformed records */ }
+  localStorage.removeItem(sessionKey(admin))
   return null
 }
 
-export function startEntry(entry: Entry) {
-  sessionStorage.setItem(entryKey, JSON.stringify(entry))
+export function sessionToken(admin = false) {
+  return readSession(admin)?.orderEditToken ?? null
 }
 
-export function sessionToken(admin = false) {
-  if (admin) return localStorage.getItem('adminOrderEditToken')
-  return entrySession()?.orderEditToken ?? localStorage.getItem('orderEditToken')
+export function currentUser() {
+  return readSession(false)?.user ?? null
 }
 
 export function currentUsername() {
-  return entrySession()?.username ?? localStorage.getItem('authToken')
+  return currentUser()?.username ?? null
 }
 
 export function currentUserId() {
-  return entrySession()?.userId ?? localStorage.getItem('userId')
+  return currentUser()?.id ?? null
 }
 
 export function clearSession(admin: boolean) {
-  if (admin) {
-    for (const key of ['adminOrderEditToken', 'adminAuthToken', 'adminOrderEditing']) localStorage.removeItem(key)
-    sessionStorage.removeItem(entryKey)
-    window.dispatchEvent(new Event('adminAuthChange'))
-  } else if (sessionStorage.getItem(entryKey)) {
-    sessionStorage.removeItem(entryKey)
-  } else {
-    for (const key of ['authToken', 'orderEditToken', 'orderEditing', 'userId', 'currentUploadSession']) localStorage.removeItem(key)
-  }
-  localStorage.removeItem('globalConfig')
-  window.dispatchEvent(new Event('authChange'))
+  localStorage.removeItem(sessionKey(admin))
+  if (!admin) localStorage.removeItem('globalConfig')
+  window.dispatchEvent(new Event(admin ? 'adminAuthChange' : 'authChange'))
 }

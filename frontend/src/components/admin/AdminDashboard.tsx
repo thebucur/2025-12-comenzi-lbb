@@ -2,6 +2,7 @@ import axios from 'axios'
 import { lazy, useEffect, useState, useRef, useMemo, Fragment } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import api, { logout } from '../../services/api'
+import type { UserRole } from '../../services/session'
 import { getInventoriesByDate } from '../../services/inventory.api'
 import { getDateRecencyClass } from '../../utils/dateRecency'
 import { getTodayString, formatBucharestDate, formatBucharestDateTime, formatBucharestTime, toBucharestDateString } from '../../utils/date'
@@ -93,10 +94,15 @@ interface Order {
 interface User {
   id: string
   username: string
+  role: UserRole
+  locationId: string | null
+  locationName: string | null
   staffNames?: string[]
-  isDeliveryLocation?: boolean
+  isDeliveryLocation: boolean
   createdAt: string
 }
+
+const roleLabels = { ADMIN: 'Administrator', LABORATORY: 'Laborator', STORE: 'Cofetărie' }
 
 interface GlobalConfig {
   id: string
@@ -877,7 +883,8 @@ function AdminDashboard() {
     setStaffNamesEdit(staffNamesEdit.filter(n => n !== name))
   }
 
-  const nonAdminUsers = users.filter(u => u.username !== 'admin')
+  const nonAdminUsers = users.filter(u => u.role !== 'ADMIN')
+  const editingStore = !editingUser || editingUser.role === 'STORE'
 
   const fetchGlobalConfigs = async () => {
     try {
@@ -943,6 +950,7 @@ function AdminDashboard() {
   }
 
   const handleEditUser = (user: User) => {
+    if (user.role === 'LABORATORY') return
     setEditingUser(user)
     setUserFormData({ 
       username: user.username, 
@@ -955,14 +963,12 @@ function AdminDashboard() {
   const handleSaveUser = async () => {
     try {
       if (editingUser) {
-        const userUpdateData: { username: string; password?: string; isDeliveryLocation: boolean } = {
-          username: userFormData.username,
-          isDeliveryLocation: userFormData.isDeliveryLocation,
-        }
-        if (userFormData.password && userFormData.password.trim()) {
-          userUpdateData.password = userFormData.password
-        }
-        await api.put(`/admin/users/${editingUser.id}`, userUpdateData)
+        const { username, isDeliveryLocation, password } = userFormData
+        if (editingUser.role === 'LABORATORY' || (!editingStore && !password.trim())) return
+        await api.put(`/admin/users/${editingUser.id}`, {
+          ...(editingStore && { username, isDeliveryLocation }),
+          ...(password.trim() && { password }),
+        })
       } else {
         if (!userFormData.username || !userFormData.password) {
           alert('Utilizatorul și parola sunt obligatorii')
@@ -988,10 +994,11 @@ function AdminDashboard() {
     }
   }
 
-  const handleDeleteUser = async (id: string) => {
+  const handleDeleteUser = async (user: User) => {
+    if (user.role !== 'STORE') return
     if (!confirm('Sigur doriți să ștergeți acest utilizator?')) return
     try {
-      await api.delete(`/admin/users/${id}`)
+      await api.delete(`/admin/users/${user.id}`)
       fetchUsers()
     } catch (error) {
       console.error('Error deleting user:', error)
@@ -1613,7 +1620,7 @@ function AdminDashboard() {
           <div className="space-y-6">
             <div className="card-neumorphic">
               <h2 className="text-xl sm:text-2xl font-bold text-secondary mb-2">Gestionare utilizatori</h2>
-              <p className="text-secondary/60 text-sm sm:text-base mb-4">Administrează utilizatorii platformei (GLOBAL) și utilizatorii locali per user (LOCAL)</p>
+              <p className="text-secondary/60 text-sm sm:text-base mb-4">Gestionează conturile în GLOBAL și numele persoanelor care preiau comenzi în LOCAL.</p>
               
               {/* Sub-tabs: GLOBAL | LOCAL */}
               <div className="flex gap-2 mb-6">
@@ -1648,7 +1655,7 @@ function AdminDashboard() {
                       onClick={handleCreateUser}
                       className="btn-active px-4 py-2 sm:px-6 sm:py-4 rounded-xl sm:rounded-2xl font-bold text-sm sm:text-base hover:scale-105 transition-all"
                     >
-                      + Adaugă utilizator
+                      + Adaugă cofetărie
                     </button>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -1660,28 +1667,38 @@ function AdminDashboard() {
                           </div>
                           <div>
                             <h3 className="text-xl font-bold text-secondary">{user.username}</h3>
+                            <p className="text-sm text-secondary">{roleLabels[user.role]}</p>
                           </div>
                         </div>
                         <div className="bg-primary/50 p-3 rounded-xl mb-4">
+                          <p className="text-sm text-secondary/60">Locație</p>
+                          <p className="mb-2 font-bold text-secondary">
+                            {user.locationName ?? 'Fără locație'}
+                            {user.role === 'ADMIN' && ' · Stoc în regim de consultare'}
+                            {user.role === 'STORE' && user.locationName && !user.isDeliveryLocation && ' · Ridicare inactivă'}
+                          </p>
                           <p className="text-sm text-secondary/60">Creat</p>
                           <p className="font-bold text-secondary">
                             {formatBucharestDate(user.createdAt)}
                           </p>
                         </div>
-                        <div className="flex gap-3">
+                        {user.role === 'LABORATORY' ? (
+                          <p className="text-sm text-secondary">Cont protejat. Poți gestiona personalul în LOCAL.</p>
+                        ) : <div className="flex gap-3">
                           <button
                             onClick={() => handleEditUser(user)}
                             className="flex-1 btn-neumorphic px-4 py-3 rounded-2xl font-bold text-secondary hover:scale-105 transition-all"
                           >
-                            ✏️ Editează
+                            {user.role === 'ADMIN' ? 'Schimbă parola' : '✏️ Editează'}
                           </button>
-                          <button
-                            onClick={() => handleDeleteUser(user.id)}
+                          {user.role === 'STORE' && <button
+                            aria-label={`Șterge contul ${user.username}`}
+                            onClick={() => handleDeleteUser(user)}
                             className="px-4 py-3 bg-red-100 text-red-600 rounded-2xl font-bold hover:scale-105 transition-all shadow-neumorphic"
                           >
                             🗑️
-                          </button>
-                        </div>
+                          </button>}
+                        </div>}
                       </div>
                     ))}
                   </div>
@@ -1922,7 +1939,10 @@ function AdminDashboard() {
 
               {/* Pickup Locations Section */}
               <div className="card-neumorphic">
-                <h3 className="text-xl sm:text-2xl font-bold text-gradient mb-4 sm:mb-6">📍 Locație ridicare</h3>
+                <h3 className="text-xl sm:text-2xl font-bold text-gradient mb-2">📍 Locații de ridicare de rezervă</h3>
+                <p className="mb-4 text-sm text-secondary">
+                  Această listă se folosește când locațiile active nu se pot încărca. LABORATOR este inclus automat.
+                </p>
                 <SortimentDecorManager
                   category="pickupLocations"
                   configs={globalConfigs.filter((c) => c.category === 'pickupLocations')}
@@ -1983,9 +2003,7 @@ function AdminDashboard() {
                       </h3>
                       {inventoryData.users && inventoryData.users.length > 0 ? (
                         <div className="space-y-3">
-                          {inventoryData.users
-                            .filter((userStatus: any) => userStatus.username !== 'admin')
-                            .map((userStatus: any) => (
+                          {inventoryData.users.map((userStatus: any) => (
                             <div
                               key={userStatus.userId}
                               className={`p-4 rounded-xl flex items-center justify-between ${
@@ -2049,24 +2067,27 @@ function AdminDashboard() {
           <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
             <div className="glass-card max-w-md w-full p-8 animate-float">
               <h3 className="text-3xl font-bold text-gradient mb-6">
-                {editingUser ? 'Editează utilizator' : 'Adaugă utilizator'}
+                {!editingUser ? 'Adaugă cofetărie' : editingStore ? 'Editează cofetăria' : 'Schimbă parola'}
               </h3>
               <div className="space-y-4">
-                <div>
-                  <label className="block mb-3 font-bold text-secondary">Utilizator *</label>
+                {editingStore ? <div>
+                  <label htmlFor="accountUsername" className="block mb-3 font-bold text-secondary">Utilizator *</label>
                   <input
+                    id="accountUsername"
                     type="text"
                     value={userFormData.username}
                     onChange={(e) => setUserFormData({ ...userFormData, username: e.target.value })}
                     className="input-neumorphic w-full text-secondary placeholder:text-secondary/40"
                     placeholder="nume_utilizator"
                   />
-                </div>
+                </div> : <p className="font-bold text-secondary">{editingUser.username} · Administrator</p>}
                 <div>
-                  <label className="block mb-3 font-bold text-secondary">
-                    {editingUser ? 'Parolă nouă (lăsați gol pentru a păstra)' : 'Parolă *'}
+                  <label htmlFor="accountPassword" className="block mb-3 font-bold text-secondary">
+                    {!editingUser ? 'Parolă *' : editingStore ? 'Parolă nouă (opțional)' : 'Parolă nouă *'}
                   </label>
                   <input
+                    id="accountPassword"
+                    autoComplete="new-password"
                     type="password"
                     value={userFormData.password}
                     onChange={(e) => setUserFormData({ ...userFormData, password: e.target.value })}
@@ -2074,7 +2095,7 @@ function AdminDashboard() {
                     placeholder="••••••••"
                   />
                 </div>
-                <div className="flex items-center gap-3">
+                {editingStore && <div className="flex items-center gap-3">
                   <input
                     type="checkbox"
                     id="isDeliveryLocation"
@@ -2083,17 +2104,15 @@ function AdminDashboard() {
                     className="w-5 h-5 rounded border-2 border-secondary/30 accent-accent-purple"
                   />
                   <label htmlFor="isDeliveryLocation" className="font-bold text-secondary cursor-pointer">
-                    Este locație de livrare
+                    Apare în lista locațiilor de ridicare
                   </label>
-                </div>
-                <p className="text-secondary/60 text-sm">
-                  Dacă este bifat, locația (username-ul) apare în lista de locații de ridicare pentru toate magazinele.
-                </p>
+                </div>}
               </div>
               <div className="flex gap-4 mt-8">
                 <button
                   onClick={handleSaveUser}
-                  className="flex-1 btn-active px-6 py-4 rounded-2xl font-bold hover:scale-105 transition-all"
+                  disabled={!editingStore && !userFormData.password.trim()}
+                  className="flex-1 btn-active px-6 py-4 rounded-2xl font-bold hover:scale-105 transition-all disabled:opacity-50"
                 >
                   ✓ Salvează
                 </button>

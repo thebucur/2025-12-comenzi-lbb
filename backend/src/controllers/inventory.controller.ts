@@ -248,8 +248,8 @@ export const getInventoriesByDate = async (req: Request, res: Response) => {
 
     const targetDate = normalizeDate(new Date(date as string))
 
-    // Get all users
     const users = await prisma.user.findMany({
+      where: { role: { not: 'ADMIN' } },
       select: {
         id: true,
         username: true,

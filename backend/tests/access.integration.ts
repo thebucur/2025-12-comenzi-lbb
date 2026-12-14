@@ -17,7 +17,7 @@ test('sessions, orders and files are scoped to the current user', { skip: !base 
   const hash = await bcrypt.hash(password, 4)
   const actors = ['admin', 'SHOP-A', 'SHOP-B']
   for (const username of actors) {
-    await prisma.user.upsert({ where: { username }, update: { password: hash }, create: { username, password: hash, isDeliveryLocation: username !== 'admin' } })
+    await prisma.user.upsert({ where: { username }, update: { password: hash }, create: { username, password: hash, location: { create: { name: username, isDeliveryLocation: true } } } })
   }
   const login = async (username: string) => {
     const res = await call('/auth/login', undefined, { username, password, loginContext: username === 'admin' ? 'admin' : 'store' })
@@ -60,17 +60,29 @@ test('sessions, orders and files are scoped to the current user', { skip: !base 
   assert.equal((await call(adminPath, admin, { username: 'NOT-ADMIN' }, 'PUT')).status, 400)
   assert.equal((await call(adminPath, admin, { password: '0000' }, 'PUT')).status, 400)
   assert.equal((await call(adminPath, admin, undefined, 'DELETE')).status, 400)
-  const entry = await call('/auth/order-entry', admin, {})
-  if (entry.status !== 404) {
-    assert.equal(entry.status, 200)
-    const delegated = (await entry.json()).orderEditToken
-    assert.equal((await call('/admin/session', delegated)).status, 403)
-    assert.equal((await call('/orders/my-orders', delegated)).status, 200)
-    assert.equal((await call('/auth/logout', admin, {})).status, 204)
-    assert.equal((await call('/orders/my-orders', delegated)).status, 401)
-  } else {
-    assert.equal((await call('/auth/logout', admin, {})).status, 204)
+  assert.equal((await call('/auth/order-entry', admin, {})).status, 404)
+  assert.equal((await call('/orders', admin, {})).status, 403)
+  assert.equal((await call('/orders/my-orders', admin)).status, 403)
+  assert.equal((await call('/auth/login', undefined, { username: 'admin', password })).status, 403)
+  const users = await (await call('/admin/users', admin)).json()
+  const lab = users.find((row: any) => row.role === 'LABORATORY')
+  assert.equal(lab.locationId, 'lab')
+  assert.ok(lab.isDeliveryLocation)
+  assert.equal(users.find((row: any) => row.role === 'ADMIN').locationId, 'lab')
+  for (const patch of [{ password: randomUUID() }, { role: 'STORE' }, { locationId: null }]) {
+    assert.equal((await call('/admin/users/' + lab.id, admin, patch, 'PUT')).status, 403)
   }
+  assert.equal((await call('/admin/users/' + lab.id, admin, undefined, 'DELETE')).status, 400)
+  const fresh = { username: randomUUID(), password, isDeliveryLocation: true }
+  assert.equal((await call('/admin/users', admin, { ...fresh, role: 'LABORATORY' })).status, 403)
+  const added = await call('/admin/users', admin, fresh)
+  assert.equal(added.status, 201)
+  const newShop = await added.json()
+  assert.equal(newShop.role, 'STORE')
+  assert.notEqual(newShop.locationId, newShop.id)
+  assert.equal(newShop.locationName, fresh.username)
+  assert.equal((await call('/admin/users/' + newShop.id, admin, undefined, 'DELETE')).status, 200)
+  assert.equal((await call('/auth/logout', admin, {})).status, 204)
   assert.equal((await call('/admin/session', admin)).status, 401)
   assert.equal((await call(path, shop)).status, 200)
   await prisma.user.update({ where: { username: 'SHOP-A' }, data: { password: await bcrypt.hash(randomUUID(), 4) } })

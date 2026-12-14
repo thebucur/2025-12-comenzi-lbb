@@ -56,7 +56,7 @@ const api = axios.create({
 // Add request interceptor to include auth token and handle FormData correctly
 api.interceptors.request.use(
   (config) => {
-    const authToken = sessionToken(window.location.pathname.startsWith('/admin'))
+    const authToken = sessionToken(/^\/admin(?:\/|$)/.test(window.location.pathname))
     if (authToken && !config.headers.has('Authorization')) {
       config.headers.Authorization = `Bearer ${authToken}`
     }
@@ -104,10 +104,6 @@ api.interceptors.response.use(
     return Promise.reject(error)
   }
 )
-
-export function storeSession(admin: boolean, token: string) {
-  localStorage.setItem(admin ? 'adminOrderEditToken' : 'orderEditToken', token)
-}
 
 export function orderEditAuthorization(asAdmin = false) {
   const token = sessionToken(asAdmin)

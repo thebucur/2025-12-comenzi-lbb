@@ -3,6 +3,7 @@ import { IncomingMessage, ServerResponse } from 'node:http'
 import { Socket } from 'node:net'
 import test from 'node:test'
 import express, { type Request } from 'express'
+import { cozonacLocations, cozonacUser } from './cozonac-fixtures'
 
 test('active schedule is bounded, skips unchanged rows and finds free shipments independently of the archive', async t => {
   const singleton = globalThis as typeof globalThis & { prisma: unknown }
@@ -15,10 +16,12 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   let version = 1
   const reads: any[] = []
   const dispatchQueries: any[] = []
+  const accounts = ['admin', 'laboratory', 'shop'].map(cozonacUser)
   const database = {
+    location: cozonacLocations,
     user: {
-      findMany: async () => [{ id: 'shop', username: 'CARAIMAN' }],
-      findUnique: async () => ({ staffNames: ['Ana'] }),
+      findUnique: async ({ where }: { where: { id: string } }) =>
+        ({ ...accounts.find(account => account.id === where.id), staffNames: ['Ana'] }),
     },
     cozonacBalance: { aggregate: async () => ({}), findMany: async () => [] },
     cozonacMovement: { findMany: async () => [{ id: 'never-load-history' }] },
@@ -45,11 +48,10 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   const { default: orders } = await import('../src/routes/cozonac-orders.routes')
   const { default: reports } = await import('../src/routes/cozonac-reports.routes')
   const app = express().use((req, _res, next) => {
-    const user = req.header('x-test-user')!
-    req.user = { id: user, username: user }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use(orders, reports).use((_req, res) => res.status(404).json({}))
-  const get = (path: string, user = 'admin') => new Promise<{ status: number; body: any }>(resolve => {
+  const get = (path: string, user = 'laboratory') => new Promise<{ status: number; body: any }>(resolve => {
     const req = new IncomingMessage(new Socket()) as Request
     req.method = 'GET'
     req.url = path
@@ -65,11 +67,15 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   const url = '/bootstrap?from=2026-12-20'
   const first = await get(url)
   assert.equal(first.status, 200)
+  assert.equal(first.body.role, 'LABORATORY')
+  assert.equal(first.body.ownLocationId, 'lab')
+  assert.equal(first.body.admin, false)
   assert.deepEqual(first.body.freeShipments, [free])
   assert.equal(first.body.dispatches, undefined)
   assert.equal(first.body.movements, undefined)
   assert.deepEqual(reads[0].where.OR[0].pickupDay, { gte: '2026-12-20', lte: '2026-12-26' })
-  assert.deepEqual(reads[0].where.OR[1], { method: 'pickup', deliveredAt: { not: null }, sentAt: null })
+  assert.deepEqual(reads[0].where.OR[1], { method: 'pickup', locationId: { not: 'lab' }, deliveredAt: { not: null }, sentAt: null })
+  assert.equal(first.body.locations.filter(({ id }: { id: string }) => id === 'lab').length, 1)
   assert.ok(reads[0].select.items)
   assert.ok(!reads[0].select.requestHash)
   assert.equal(dispatchQueries[0].take, undefined)
@@ -85,11 +91,22 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   assert.equal(reads.length, 2)
   assert.equal((await get(url + '&to=2026-12-31')).status, 200)
   assert.equal(reads.at(-1).where.OR[0].pickupDay.lte, '2026-12-31')
-  assert.deepEqual((await get(poll, 'shop')).body.freeShipments, [])
+  const shop = await get(poll, 'shop')
+  assert.deepEqual(shop.body.freeShipments, [])
+  assert.equal(shop.body.ownLocationId, 'shop')
+  assert.equal(shop.body.role, 'STORE')
+  assert.deepEqual(reads.at(-1).where.OR, [{ createdById: cozonacUser('shop').id }, { locationId: 'shop' }])
   assert.equal(dispatchQueries.length, 4)
+  const admin = await get(url, 'admin')
+  assert.equal(admin.status, 200)
+  assert.equal(admin.body.role, 'ADMIN')
+  assert.equal(admin.body.ownLocationId, 'lab')
+  assert.equal(admin.body.admin, true)
+  assert.deepEqual(admin.body.balances, [])
 
   const archive = '/reports/archive?type=delivery-sheet'
   assert.equal((await get(archive, 'shop')).status, 403)
+  assert.equal((await get(archive, 'admin')).status, 200)
   assert.equal((await get('/reports/archive?type=invalid')).status, 400)
   const page = await get(archive)
   assert.equal(page.status, 200)

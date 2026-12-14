@@ -5,19 +5,20 @@ import type { Socket } from 'node:net'
 import { Duplex } from 'node:stream'
 import test from 'node:test'
 import express, { type Request } from 'express'
+import { cozonacLocations, cozonacUser } from './cozonac-fixtures'
 
 const pickup = {
   requestId: 'request-1', clientName: 'Ana', locationId: 'shop', method: 'pickup',
   pickupDay: '2026-12-24', pickupTime: '15:30', items: [{ key: 'fistic', quantity: 1 }],
 }
 
-test('protocol routes enforce admin access, validate the full batch, and replay saved rows', async t => {
+test('only the laboratory can manage protocol orders, with batch validation and replay', async t => {
   type StoredOrder = typeof pickup & { id: string; createdById: string; number: number; protocol: boolean }
   const rows = new Map<string, StoredOrder>()
   let lastNumber = 0
   const tx = {
     $queryRaw: async () => [],
-    user: { findMany: async () => [{ id: 'shop', username: 'Cofetăria' }] },
+    location: cozonacLocations,
     order: { findMany: async () => [] },
     cozonacCounter: { upsert: async ({ update }: { update: { lastNumber: { increment: number } } }) => {
       lastNumber += update.lastNumber.increment
@@ -61,11 +62,10 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
   })
 
   const app = express().use((req, _res, next) => {
-    const username = req.header('x-test-user') ?? 'admin'
-    req.user = { id: username, username }
+    req.user = cozonacUser(req.header('x-test-user')!)
     next()
   }).use('/cozonaci', router)
-  const request = async (path: string, value: unknown, username = 'admin', method = 'POST') => {
+  const request = async (path: string, value: unknown, username = 'laboratory', method = 'POST') => {
     const written: Buffer[] = []
     const socket = new Duplex({
       read() {},
@@ -85,9 +85,11 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
     return { status: res.statusCode, json: () => JSON.parse(output.slice(output.indexOf('\r\n\r\n') + 4)) }
   }
 
-  const denied = await request('/orders', { protocol: true }, 'staff')
-  assert.equal(denied.status, 403)
-  assert.equal((await request('/orders/bulk', { orders: [pickup] }, 'staff')).status, 403)
+  assert.equal((await request('/orders', { ...pickup, phone: '0700000000' }, 'admin')).status, 403)
+  for (const user of ['staff', 'admin']) {
+    assert.equal((await request('/orders', { ...pickup, protocol: true }, user)).status, 403)
+    assert.equal((await request('/orders/bulk', { orders: [pickup] }, user)).status, 403)
+  }
 
   const invalid = await request('/orders/bulk', { orders: [pickup, { ...pickup, requestId: 'request-2', locationId: 'missing' }] })
   assert.equal(invalid.status, 400)
@@ -106,7 +108,8 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
 
   const path = '/orders/order-1/protocol'
   assert.equal((await request(path, { protocol: false }, 'staff', 'PATCH')).status, 403)
-  const unmarked = await request(path, { protocol: false }, 'admin', 'PATCH')
+  assert.equal((await request(path, { protocol: false }, 'admin', 'PATCH')).status, 403)
+  const unmarked = await request(path, { protocol: false }, 'laboratory', 'PATCH')
   assert.equal(unmarked.status, 200)
   assert.equal((await unmarked.json()).protocol, false)
   // Replaying the original input after a protocol toggle must not overwrite that later edit.
@@ -129,7 +132,7 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
   assert.equal(history.json().orders[0].requestHash, undefined)
   assert.equal(history.json().orders[0].phone, undefined)
   assert.deepEqual((await request('/my-orders', undefined, 'shop', 'GET')).json().orders, [])
-  assert.deepEqual((await request('/my-orders?before=2', undefined, 'admin', 'GET')).json().orders.map((order: StoredOrder) => order.number), [1])
+  assert.deepEqual((await request('/my-orders?before=2', undefined, 'laboratory', 'GET')).json().orders.map((order: StoredOrder) => order.number), [1])
   const retry = { ...pickup, requestId: 'staff-other-store', phone: '0700000000', pickupDay: '2026-01-01' }
   const identical = await request('/orders', { ...retry, clientName: ' Ana ', items: [{ key: 'FISTIC', quantity: 1 }] }, 'staff')
   assert.equal(identical.status, 200)
@@ -142,4 +145,11 @@ test('protocol routes enforce admin access, validate the full batch, and replay 
   assert.equal(foreign.status, 409)
   assert.equal(foreign.json().savedOrder, undefined)
   assert.equal(lastNumber, 3)
+  assert.equal(staffOrder.json().locationName, 'CARAIMAN')
+  for (const account of ['staff', 'laboratory']) {
+    const direct = await request('/orders', { ...retry, requestId: 'direct-' + account, locationId: 'lab' }, account)
+    assert.equal(direct.status, 201)
+    assert.equal(direct.json().locationName, 'LABORATOR')
+    assert.equal(direct.json().method, 'pickup')
+  }
 })

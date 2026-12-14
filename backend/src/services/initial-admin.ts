@@ -1,19 +1,26 @@
 import bcrypt from 'bcrypt'
 import type { PrismaClient } from '@prisma/client'
 
-// Seeding never changes an existing account. An explicit recovery command is
-// required to rotate the admin password on older installations.
-export async function initializeAdmin(db: PrismaClient, recover = false) {
-  const existing = await db.user.findFirst({ where: { username: { equals: 'admin', mode: 'insensitive' } } })
+type Account = 'ADMIN' | 'LABORATORY'
+
+async function ensureAccount(db: PrismaClient, role: Account, recover: boolean) {
+  const username = role === 'ADMIN' ? 'admin' : 'LABORATOR'
+  const variable = role === 'ADMIN' ? 'LBB_INITIAL_ADMIN_PASSWORD' : 'LBB_INITIAL_LAB_PASSWORD'
+  const existing = await db.user.findFirst({ where: { username: { equals: username, mode: 'insensitive' } } })
+  if (existing && (existing.role !== role || existing.locationId !== 'lab')) {
+    throw new Error('Rol sau locație incorectă pentru ' + username)
+  }
   if (existing && !recover) {
-    if (await bcrypt.compare('0000', existing.password)) {
-      console.warn('Contul admin are parola inițială. Folosește comanda admin:recover înainte de lansare.')
-    }
+    if (await bcrypt.compare('0000', existing.password)) console.warn('Schimbă parola inițială pentru ' + username)
     return
   }
-  const input = process.env.LBB_INITIAL_ADMIN_PASSWORD
+  const input = process.env[variable]
+  if (!input && !recover && role === 'LABORATORY') {
+    console.warn('Lipsește LABORATOR. Configurează LBB_INITIAL_LAB_PASSWORD pentru inițializare.')
+    return
+  }
   if (!input || input.trim().length < 12 || Buffer.byteLength(input) > 72) {
-    throw new Error('Setează LBB_INITIAL_ADMIN_PASSWORD (minimum 12 caractere, maximum 72 de octeți).')
+    throw new Error('Setează ' + variable + ' (minimum 12 caractere, maximum 72 de octeți).')
   }
   const password = await bcrypt.hash(input, 12)
   if (existing) {
@@ -22,6 +29,13 @@ export async function initializeAdmin(db: PrismaClient, recover = false) {
       db.user.update({ where: { id: existing.id }, data: { password } }),
     ])
   } else {
-    await db.user.upsert({ where: { username: 'admin' }, update: {}, create: { username: 'admin', password } })
+    await db.user.upsert({ where: { username }, update: {}, create: { username, password, role, locationId: 'lab' } })
   }
+}
+
+// Normal startup never rotates credentials. Recovery targets one account only.
+export async function initializeAccounts(db: PrismaClient, recover?: Account) {
+  if (recover) return ensureAccount(db, recover, true)
+  await ensureAccount(db, 'ADMIN', false)
+  await ensureAccount(db, 'LABORATORY', false)
 }

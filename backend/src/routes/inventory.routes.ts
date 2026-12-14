@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { authenticate } from '../middleware/auth.middleware'
-import { authenticateOrderEditor, requireOrderAdmin } from '../middleware/order-edit-session'
+import { authenticateOrderEditor, requireOrderAdmin, requireOperator } from '../middleware/order-edit-session'
 import { 
   getTodayInventory,
   saveInventory,
@@ -15,11 +15,11 @@ import {
 
 const router = Router()
 
-router.get('/today', authenticate, getTodayInventory)
-router.get('/my-inventories', authenticate, getUserInventories)
-router.post('/', authenticate, saveInventory)
-router.post('/submit', authenticate, submitInventory)
-router.get('/pdf/:id', authenticate, getInventoryPDF)
+router.get('/today', authenticate, requireOperator, getTodayInventory)
+router.get('/my-inventories', authenticate, requireOperator, getUserInventories)
+router.post('/', authenticate, requireOperator, saveInventory)
+router.post('/submit', authenticate, requireOperator, submitInventory)
+router.get('/pdf/:id', authenticate, requireOperator, getInventoryPDF)
 
 router.get('/admin/by-date', authenticateOrderEditor, requireOrderAdmin, getInventoriesByDate)
 router.get('/admin/pdf/:id', authenticateOrderEditor, requireOrderAdmin, (req, res) => serveInventoryPDF(req, res, true))

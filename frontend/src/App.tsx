@@ -17,7 +17,7 @@ const UserInventoryHistory = lazy(() => import('./components/UserInventoryHistor
 const CozonacDashboard = lazy(() => import('./components/cozonaci/CozonacDashboard'))
 
 function App() {
-  const [authToken, setAuthToken] = useState<string | null>(sessionToken())
+  const [authToken, setAuthToken] = useState(() => sessionToken())
 
   // Keep auth state in sync with localStorage changes (even within the same tab)
   useEffect(() => {
@@ -25,28 +25,17 @@ function App() {
       setAuthToken(sessionToken())
     }
 
-    // Listen for both storage events (cross-tab) and custom authChange events (same-tab)
-    const handleAuthChange = () => {
-      setAuthToken(sessionToken())
-    }
-
     window.addEventListener('storage', handleStorageChange)
-    window.addEventListener('authChange', handleAuthChange)
+    window.addEventListener('authChange', handleStorageChange)
     return () => {
       window.removeEventListener('storage', handleStorageChange)
-      window.removeEventListener('authChange', handleAuthChange)
+      window.removeEventListener('authChange', handleStorageChange)
     }
   }, [])
 
-  const handleLoginSuccess = () => {
-    // Refresh auth state immediately after successful login
-    setAuthToken(sessionToken())
-  }
-
   const handleLogout = () => logout()
-  const checkAuth = () => !!sessionToken()
   const requireAuth = (element: JSX.Element) => {
-    return checkAuth() ? element : <Navigate to="/login" replace />
+    return authToken ? element : <Navigate to="/login" replace />
   }
 
   return (
@@ -56,7 +45,7 @@ function App() {
           <Routes>
             <Route
               path="/login"
-              element={checkAuth() ? <Navigate to="/" replace /> : <Login onLoginSuccess={handleLoginSuccess} />}
+              element={authToken ? <Navigate to="/" replace /> : <Login />}
             />
             <Route
               path="/"
@@ -71,7 +60,7 @@ function App() {
               element={requireAuth(<UserOrderDetails />)}
             />
             <Route path="/my-orders/:id/edit" element={requireAuth(<AdminOrderView ownerMode />)} />
-            <Route path="/cozonaci" element={requireAuth(<CozonacDashboard />)} />
+            <Route path="/cozonaci" element={authToken ? <CozonacDashboard /> : <Login />} />
             <Route
               path="/inventory"
               element={requireAuth(<InventoryForm />)}

@@ -10,7 +10,6 @@ import { OrderMethodCards, OrderPickupCards } from '../OrderReceivingCards'
 import type { CozonacBootstrap, CozonacCake, CozonacMethod, CozonacOrder } from './types'
 
 type Props = {
-  admin: boolean
   data: CozonacBootstrap
   cake?: CozonacCake
   onCancel: () => void
@@ -37,10 +36,11 @@ function cakeFields(cake: CozonacCake, data: CozonacBootstrap) {
   }
 }
 
-export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved }: Props) {
+export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Props) {
+  const laboratory = data.role === 'LABORATORY'
   const [draft, setDraft] = useState(() => ({
     locationId: data.ownLocationId ?? '',
-    method: (admin ? 'delivery' : 'pickup') as CozonacMethod,
+    method: (laboratory ? 'delivery' : 'pickup') as CozonacMethod,
     address: '',
     clientName: '',
     phone: '',
@@ -56,13 +56,13 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
   const [protocol, setProtocol] = useState(false)
   const [manualStaff, setManualStaff] = useState(false)
   const isSameDay = draft.pickupDay === getTodayString()
-  const phoneOptional = admin && protocol && draft.method === 'pickup'
+  const phoneOptional = laboratory && protocol && draft.method === 'pickup'
   const [quantities, setQuantities] = useState<Record<string, string>>({})
   const [activeProductKey, setActiveProductKey] = useState('')
   const quantityPanel = useRef<HTMLDivElement>(null)
   const activeProduct = data.catalog.find(product => product.key === activeProductKey)
   const activeQuantity = Number(quantities[activeProductKey] || 0)
-  const pickupLocations = data.locations.filter(location => location.id !== labLocationId)
+  const pickupLocations = data.locations
   const products = [...data.catalog]
   const fisticIndex = products.findIndex(product => product.key === 'fistic')
   const sugarFreeIndex = products.findIndex(product => product.key === 'fara-zahar')
@@ -126,7 +126,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
     setSearching(true)
     try {
       const { data: results } = await api.get<CozonacCake[]>('/cozonaci/cakes', {
-        ...orderEditAuthorization(admin),
+        ...orderEditAuthorization(),
         params: { phone: phone || undefined, name: name || undefined },
         signal: controller.signal,
       })
@@ -136,7 +136,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
     } finally {
       if (!controller.signal.aborted) setSearching(false)
     }
-  }, [admin])
+  }, [])
 
   useEffect(() => {
     if (linked || !isValidPhoneDigits(draft.phone)) return
@@ -177,7 +177,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
       return
     }
     if (draft.method === 'pickup' && !pickupLocations.some(location => location.id === draft.locationId)) {
-      setError('Alege cofetăria pentru ridicare.')
+      setError('Alege locația pentru ridicare.')
       return
     }
     setSaving(true)
@@ -191,11 +191,11 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
         notes: draft.notes.trim(),
         staffName: draft.staffName.trim() || null,
         advance: draft.advance === '' ? null : Number(draft.advance),
-        ...(admin ? { protocol } : {}),
+        ...(laboratory ? { protocol } : {}),
         cakeOrderId: linked?.id ?? null,
         requestId,
         items,
-      }, orderEditAuthorization(admin))
+      }, orderEditAuthorization())
       onSaved(order)
     } catch (reason) {
       setConflict(conflictingOrder(reason))
@@ -218,7 +218,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
 
           {draft.method === 'pickup' ? (
             <OrderPickupCards locations={pickupLocations} value={draft.locationId} onChange={location => setField('locationId', location)}>
-              {pickupLocations.length === 0 && <p className="mt-4 text-sm text-secondary/80">Nu sunt cofetării disponibile pentru ridicare.</p>}
+              {pickupLocations.length === 0 && <p className="mt-4 text-sm text-secondary/80">Nu sunt locații disponibile pentru ridicare.</p>}
             </OrderPickupCards>
           ) : (
             <div className="card-neumorphic">
@@ -304,7 +304,7 @@ export default function CozonacOrderForm({ admin, data, cake, onCancel, onSaved 
               <input type="number" inputMode="decimal" min="0" step="0.01" placeholder="0.00 RON" className={fieldClass}
                 value={draft.advance} onChange={event => setField('advance', event.target.value)} />
             </label>
-            {admin && (
+            {laboratory && (
               <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-purple-50 px-3 text-sm font-bold text-purple-900">
                 <input type="checkbox" className="h-5 w-5 accent-purple-700" checked={protocol} onChange={event => setProtocol(event.target.checked)} />
                 Protocol

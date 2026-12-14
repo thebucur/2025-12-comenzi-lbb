@@ -26,25 +26,28 @@ export function pendingFreeShipments(tx: Prisma.TransactionClient, locationId?: 
 
 export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: string, admin: boolean,
   period: ReturnType<typeof cozonacPeriod>, previous: string) {
-  const stores = await tx.user.findMany({
-    where: { isDeliveryLocation: true }, select: { id: true, username: true }, orderBy: { username: 'asc' },
+  const account = await tx.user.findUnique({
+    where: { id: userId }, select: { role: true, locationId: true, staffNames: true },
   })
-  const ownLocationId = stores.some(store => store.id === userId) ? userId : null
-  const locations = stores.map(store => ({ id: store.id, name: store.username }))
-  if (admin) locations.push(COZONAC_LAB)
-  const account = await tx.user.findUnique({ where: { id: userId }, select: { staffNames: true } })
-  const staffNames = Array.isArray(account?.staffNames) ? account.staffNames.filter(name => typeof name === 'string') : []
+  if (!account || admin !== (account.role === 'ADMIN')) throw new CozonacInputError('Cont indisponibil.', 403)
+  const { role } = account
+  const globalView = admin || (role === 'LABORATORY' && account.locationId === COZONAC_LAB.id)
+  const locations = await tx.location.findMany({
+    where: { isDeliveryLocation: true }, select: { id: true, name: true }, orderBy: { name: 'asc' },
+  })
+  const ownLocationId = locations.some(site => site.id === account.locationId) ? account.locationId : null
+  const staffNames = Array.isArray(account.staffNames) ? account.staffNames.filter(name => typeof name === 'string') : []
   const dateScope = { pickupDay: { gte: period.from, lte: period.to } }
-  // Keep pickups awaiting replenishment visible even when the handover predates the schedule.
-  const orderScope = admin
-    ? { OR: [dateScope, { method: 'pickup', deliveredAt: { not: null }, sentAt: null }] }
+  // Only a shop handover from shelf stock creates a pending replenishment.
+  const orderScope = globalView
+    ? { OR: [dateScope, { method: 'pickup', locationId: { not: COZONAC_LAB.id }, deliveredAt: { not: null }, sentAt: null }] }
     : { ...dateScope, OR: [{ createdById: userId }, ...(ownLocationId ? [{ locationId: ownLocationId }] : [])] }
-  const locationScope = admin ? {} : { locationId: { in: ownLocationId ? [ownLocationId] : [] } }
-  const freeShipments = admin ? await pendingFreeShipments(tx) : []
+  const locationScope = globalView ? {} : { locationId: { in: ownLocationId ? [ownLocationId] : [] } }
+  const freeShipments = globalView ? await pendingFreeShipments(tx) : []
   const revision = { _count: true, _max: { updatedAt: true } } as const
   const ordersVersion = await tx.cozonacOrder.aggregate({ where: orderScope, ...revision })
   const stockVersion = await tx.cozonacBalance.aggregate({ where: locationScope, ...revision })
-  const base = { admin, ownLocationId, locations, catalog: COZONAC_CATALOG, staffNames, freeShipments }
+  const base = { admin, role, ownLocationId, locations, catalog: COZONAC_CATALOG, staffNames, freeShipments }
   const version = createHash('sha256').update(JSON.stringify([userId, period, base, ordersVersion, stockVersion])).digest('hex')
   if (previous === version) return null
 

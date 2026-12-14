@@ -15,7 +15,7 @@ test('simultaneous QR uploads respect each limit, cancellation and order linking
   t.after(() => prisma.$disconnect())
   const username = 'QR-' + randomUUID()
   const password = randomUUID()
-  await prisma.user.create({ data: { username, password: await bcrypt.hash(password, 4), isDeliveryLocation: true } })
+  await prisma.user.create({ data: { username, password: await bcrypt.hash(password, 4), location: { create: { name: username, isDeliveryLocation: true } } } })
   const post = (path: string, value: object, auth?: string, method = 'POST') =>
     fetch(api + path, { method, headers: { 'Content-Type': 'application/json', ...(auth && { Authorization: auth }) }, body: JSON.stringify(value) })
   const login = await post('/auth/login', { username, password, loginContext: 'store' })
