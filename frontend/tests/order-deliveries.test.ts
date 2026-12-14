@@ -35,3 +35,9 @@ test('one-pass grouping preserves the sequence and all same-day deliveries', () 
   assert.equal(groups.get('2026-12-23')?.length, 1000)
   assert.equal(groups.get('2026-12-23')?.[999].index, 1000)
 })
+
+test('edits carry the excluded ingredients alongside each individual delivery', () => {
+  const rows = cakeFields([{ ...cake, details: { excludedIngredients: [] } },
+    { ...cake, id: 'two', details: { delivery, excludedIngredients: ['fistic'] } }])
+  assert.deepEqual(rows.map(row => [row.excludedIngredients, row.delivery]), [[[], null], [['fistic'], delivery]])
+})

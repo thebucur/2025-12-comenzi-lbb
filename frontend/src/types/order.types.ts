@@ -53,6 +53,7 @@ export interface CakeDelivery {
 export interface CakeDetails {
   decoration?: CakeDecoration
   delivery?: CakeDelivery
+  excludedIngredients?: string[]
 }
 
 /** The local cake ID also identifies its pending photo session. */

@@ -112,12 +112,15 @@ export function normalizeOrderCakes(raw: unknown, previous?: StoredCake[]) {
     if (supplied != null && (typeof supplied !== 'object' || Array.isArray(supplied))) throw new InvalidCakeDetails('Detalii tort invalide.')
     const decoration = entry.decoration !== undefined ? entry.decoration : supplied?.decoration
     const delivery = entry.delivery !== undefined ? entry.delivery : supplied?.delivery
+    const excludedIngredients = entry.excludedIngredients !== undefined ? entry.excludedIngredients : supplied?.excludedIngredients
     const details = normalizeCakeDetails({
+      excludedIngredients: excludedIngredients === undefined ? old.excludedIngredients : excludedIngredients,
       decoration: decoration === undefined ? old.decoration : decoration,
       delivery: delivery === undefined ? old.delivery : delivery,
     }, position)
-    // Legacy orders without per-cake details used one shared decoration for the entire order.
-    const legacyShared = prior && prior.details == null && !prior.photoKey && !details?.delivery
+    // Legacy cakes can still share a decoration after adding ingredient exclusions.
+    const legacyShared = prior && !prior.photoKey && !details?.delivery &&
+      (prior.details == null || (old.excludedIngredients !== undefined && !old.delivery && !old.decoration))
     if (decoration === null || (index > 0 && !details?.decoration && !legacyShared)) {
       throw new InvalidCakeDetails(`Completează decorul pentru tortul ${position}.`)
     }

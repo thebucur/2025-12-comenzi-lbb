@@ -151,3 +151,31 @@ test('edit and clear a delivery separately without losing decoration or acceptin
   assert.equal(await edit({ ...pickup, pickupDate: '2020-12-23' }), 400)
   assert.equal(await edit(null, '2020-12-22'), 400)
 })
+
+test('cake exclusions survive creation and independent edits without losing delivery or decoration', async () => {
+  const values = cakes.map((item, index) => ({ ...item, details: {
+    ...item.details, excludedIngredients: [index ? 'fără nuci' : 'migdale'],
+  } }))
+  assert.equal(await submit({ ...creation, cakes: values }, true), 201)
+  assert.deepEqual(stored.cakes.map(item => item.details), [
+    { decoration, excludedIngredients: ['migdale'] },
+    { decoration, delivery: pickup, excludedIngredients: ['nuci'] },
+  ])
+  const edits = [cakes[0], { ...cakes[1], excludedIngredients: ['fistic'] }]
+  assert.equal(await submit({ ...version, cakes: edits }), 200)
+  assert.deepEqual(stored.cakes[1].details, { decoration, delivery: pickup, excludedIngredients: ['fistic'] })
+})
+
+test('omission preserves exclusions and photo keys, clearing affects only the requested cake', () => {
+  const before = cakes.map(item => ({ ...item, photoKey: item.id, details: { ...item.details, excludedIngredients: ['nuci'] } }))
+  const updated = normalizeOrderCakes([{ id: 'one' }, { id: 'two', excludedIngredients: [] }], before)
+  assert.deepEqual(updated.map(c => [c.photoKey, c.details?.excludedIngredients]), [['one', ['nuci']], ['two', []]])
+  assert.deepEqual(updated[1].details?.delivery, pickup)
+})
+
+test('invalid exclusions are rejected by both save paths', async () => {
+  for (const excludedIngredients of [null, 'cocos', ['a\nb'], [123], ['x'.repeat(121)], Array(13).fill('nuci')]) {
+    assert.equal(await submit({ ...creation, cakes: [{ ...cake, details: { excludedIngredients } }] }, true), 400)
+    assert.equal(await submit({ ...version, cakes: [{ ...cakes[0], excludedIngredients }] }), 400)
+  }
+})

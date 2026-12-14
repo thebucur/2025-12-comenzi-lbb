@@ -2,8 +2,8 @@
 import { createContext, useCallback, useContext, useState, ReactNode } from 'react'
 import { Order, OrderCake, OrderContextType } from '../types/order.types'
 import { orderStep2SortimentValid } from '../utils/cakeOrder'
-import { isCompletePhoneNumber } from '../utils/phone'
 import { newOrderId } from '../utils/photoUpload'
+import { getOrderEntryErrors } from '../utils/orderEntry'
 
 export function makeEmptyCake(): OrderCake {
   return {
@@ -69,14 +69,7 @@ export function OrderProvider({ children }: { children: ReactNode }) {
   const validateStep = (step: number): boolean => {
     switch (step) {
       case 1:
-        if (!order.deliveryMethod) return false
-        if (order.deliveryMethod === 'ridicare' && !order.location) return false
-        if (order.deliveryMethod === 'livrare' && !order.address.trim()) return false
-        if (!order.staffName) return false
-        if (!order.clientName.trim()) return false
-        if (!isCompletePhoneNumber(order.phoneNumber)) return false
-        if (!order.pickupDate) return false
-        return true
+        return getOrderEntryErrors(order).length === 0
       case 2:
         return orderStep2SortimentValid(order)
       case 3:

@@ -5,7 +5,8 @@ import { CakeType, Weight, Shape, Floors, OrderCake } from '../../types/order.ty
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import PhotoUploader from '../PhotoUploader'
 import { cancelPhotoSessions } from '../../services/photoUpload'
-import { ALT_CAKE_TYPE } from '../../utils/cakeOrder'
+import CakeExclusionFields from '../CakeExclusionFields'
+import { ALT_CAKE_TYPE, cakeFloorOptions, isTieredCakeWeight } from '../../utils/cakeOrder'
 
 // Default values (fallback if config not available)
 const defaultCakeTypes: CakeType[] = [
@@ -31,7 +32,6 @@ const defaultCakeTypes: CakeType[] = [
 
 const defaultWeights: Weight[] = ['1 KG', '1.5 KG', '2 KG', '2.5 KG', '3 KG', 'ALTĂ GREUTATE']
 const defaultShapes: Shape[] = ['ROTUND', 'DREPTUNGHIULAR', 'ALTĂ FORMĂ']
-const defaultFloors: Floors[] = ['1', '2', '3', '4', '5']
 
 const CAKE_TAB = 0
 const OTHER_TAB = 1
@@ -74,7 +74,7 @@ function Screen2Sortiment() {
   }, [cakeTypes])
   const weights = sortedWeights
   const shapes = (config?.sortiment?.shapes as Shape[]) || defaultShapes
-  const floors = (config?.sortiment?.floors as Floors[]) || defaultFloors
+  const floors = cakeFloorOptions(config?.sortiment?.floors as Floors[] | undefined)
 
   const updateCake = (patch: Partial<OrderCake>) => {
     const next = order.cakes.map(item => item.id === cake?.id ? { ...item, ...patch } : item)
@@ -91,7 +91,7 @@ function Screen2Sortiment() {
   const w = cake?.weight
   const showShapeSection =
     w === '2 KG' || w === '2.5 KG' || w === '3 KG' || w === 'ALTĂ GREUTATE'
-  const showFloorsSection = w === '3 KG' || w === 'ALTĂ GREUTATE'
+  const showFloorsSection = isTieredCakeWeight(w)
 
   const setWeight = (weight: Weight) => {
     const patch: Partial<OrderCake> = { weight }
@@ -103,7 +103,9 @@ function Screen2Sortiment() {
     ) {
       patch.shape = null
       patch.floors = null
-    } else if (weight !== '3 KG' && weight !== 'ALTĂ GREUTATE') {
+    } else if (isTieredCakeWeight(weight)) {
+      patch.floors = cake?.floors && floors.some(floor => floor === cake.floors) ? cake.floors : '2'
+    } else {
       patch.floors = null
     }
     updateCake(patch)
@@ -217,6 +219,11 @@ function Screen2Sortiment() {
                 </div>
               </div>
 
+              <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients => {
+                updateOrder(current => ({ cakes: current.cakes.map(item => item.id === cake.id
+                  ? { ...item, details: { ...item.details, excludedIngredients } } : item) }))
+              }} />
+
               <div className="card-neumorphic">
                 <h3 className="text-xl font-bold text-secondary mb-6">⚖️ Greutate</h3>
                 <div className="flex flex-wrap gap-4">
@@ -277,11 +284,12 @@ function Screen2Sortiment() {
                         key={floor}
                         type="button"
                         onClick={() => updateCake({ floors: floor })}
+                        aria-pressed={cake.floors === floor}
                         className={`px-8 py-4 rounded-full font-bold transition-all duration-300 ${
                           cake.floors === floor ? 'btn-active scale-105' : 'btn-neumorphic hover:scale-102'
                         }`}
                       >
-                        {floor} {parseInt(floor, 10) === 1 ? 'ETAJ' : 'ETAJE'}
+                        {floor} ETAJE
                       </button>
                     ))}
                   </div>

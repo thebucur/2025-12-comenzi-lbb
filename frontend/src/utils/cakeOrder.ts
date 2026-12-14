@@ -2,6 +2,48 @@ import type { CakeDecoration, CakeType, Floors, Order, OrderCake, Shape, Weight 
 
 export const ALT_CAKE_TYPE = 'ALT TIP'
 
+export function formatCakeExclusions(ingredients: readonly string[] = []) {
+  return ingredients.map(ingredient => ingredient.trim().replace(/^f[aă]r[aă]\s+/i, '')).filter(Boolean)
+    .map(ingredient => `FĂRĂ ${ingredient.toLocaleUpperCase('ro-RO')}`).join(' · ')
+}
+
+function normalizedIngredient(value: string) {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('ro-RO')
+    .trim().replace(/^fara\b\s*/u, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+export function findUnlistedCakeExclusions(notes: string | null | undefined, ingredients: readonly string[] = []) {
+  const seen = new Set(ingredients.map(normalizedIngredient).filter(Boolean))
+  const exclusions: string[] = []
+  const phrases = (notes ?? '').normalize('NFC').matchAll(/(?<!\p{L})f[aă]r[aă](?!\p{L})((?:(?!\bf[aă]r[aă](?!\p{L}))[^\n.;!?])*)/giu)
+  for (const [, value] of phrases) {
+    const list = value.trim().replace(/^[\s,:]+|[\s,:]+$/gu, '').replace(/\s+(?:și|si|sau)$/iu, '')
+    if (seen.has(normalizedIngredient(list))) continue
+    for (const item of list.split(/\s*,\s*|\s+(?:și|si|sau)\s+/iu)) {
+      const ingredient = normalizedIngredient(item)
+      if (!ingredient || seen.has(ingredient)) continue
+      seen.add(ingredient)
+      exclusions.push(`fără ${item.trim()}`)
+    }
+  }
+  return exclusions
+}
+
+export function cakeExclusionWarnings(decoration: CakeDecoration | undefined, ingredients?: readonly string[]) {
+  return [
+    { source: 'Detalii decor', phrases: findUnlistedCakeExclusions(decoration?.decorDetails, ingredients) },
+    { source: 'Observații', phrases: findUnlistedCakeExclusions(decoration?.observations, ingredients) },
+  ].filter(({ phrases }) => phrases.length > 0)
+}
+
+export function cakeFloorOptions(configured: readonly Floors[] = ['2', '3', '4', '5']): Floors[] {
+  return ['2', ...configured.filter(floor => floor !== '1' && floor !== '2')]
+}
+
+export function isTieredCakeWeight(weight: string | null | undefined) {
+  return weight === '3 KG' || weight === 'ALTĂ GREUTATE'
+}
+
 export const emptyCakeDecoration: CakeDecoration = {
   coating: null, colors: [], decorType: null, decorDetails: '', observations: '',
 }
@@ -60,8 +102,7 @@ export function validateCakeSortimentBlock(
   const showShape =
     weight === '2 KG' || weight === '2.5 KG' || weight === '3 KG' || weight === 'ALTĂ GREUTATE'
   if (showShape && !shape) return false
-  const showFloors = weight === '3 KG' || weight === 'ALTĂ GREUTATE'
-  if (showFloors && !floors) return false
+  if (isTieredCakeWeight(weight) && !floors) return false
   return true
 }
 

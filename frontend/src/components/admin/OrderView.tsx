@@ -8,10 +8,11 @@ import { getDateRecencyClass } from '../../utils/dateRecency'
 import { formatBucharestDate, formatBucharestTime, toBucharestDateString } from '../../utils/date'
 import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import type { CakeDecoration, CakeDelivery } from '../../types/order.types'
+import type { CakeDecoration, CakeDelivery, Floors } from '../../types/order.types'
 import { cakeFields, type CakeData } from '../../utils/orderDeliveries'
 import { CakeDeliveryFields } from '../CakeDeliveryEditor'
-import { emptyCakeDecoration, getCakeDecoration, groupOrderPhotos } from '../../utils/cakeOrder'
+import { cakeExclusionWarnings, cakeFloorOptions, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, groupOrderPhotos, isTieredCakeWeight } from '../../utils/cakeOrder'
+import CakeExclusionFields from '../CakeExclusionFields'
 import CakeExtraDetails from '../CakeExtraDetails'
 import CakePhotoGallery from '../CakePhotoGallery'
 import OrderPhotoEditor, { type NewOrderPhoto } from '../OrderPhotoEditor'
@@ -20,7 +21,6 @@ import OrderTimeFields, { normalizeOrderTime } from '../OrderTimeFields'
 const defaultCakeTypes = ['MOUSSE DE CIOCOLATĂ NEAGRĂ', 'MOUSSE DE FRUCTE', 'MOUSSE DE VANILIE', 'MOUSSE DE CAFEA', 'MOUSSE DE LĂMÂIE', 'MOUSSE DE COCO', 'MOUSSE DE MENTĂ', 'MOUSSE DE ZMEURĂ', 'MOUSSE DE CĂPȘUNI', 'MOUSSE DE ANANAS', 'MOUSSE DE MANGOSTEEN', 'MOUSSE DE PISTACHIO', 'MOUSSE DE CARAMEL', 'MOUSSE DE BANANĂ', 'MOUSSE DE CIREȘE', 'MOUSSE DE PORTOCALĂ', 'MOUSSE DE MIRABELLE', 'ALT TIP']
 const defaultWeights = ['1 KG', '1.5 KG', '2 KG', '2.5 KG', '3 KG', 'ALTĂ GREUTATE']
 const defaultShapes = ['ROTUND', 'DREPTUNGHIULAR', 'ALTĂ FORMĂ']
-const defaultFloors = ['1', '2', '3', '4', '5']
 const defaultCoatings = ['GLAZURĂ', 'FRIȘCĂ', 'CREMĂ', 'NAKED', 'DOAR CAPAC']
 const defaultDecorTypes = ['SIMPLU', 'MEDIU', 'COMPLEX', 'PREMIUM']
 
@@ -139,7 +139,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
   const cakeTypes = (config?.sortiment?.cakeTypes as string[]) || defaultCakeTypes
   const weights = (config?.sortiment?.weights as string[]) || defaultWeights
   const shapes = (config?.sortiment?.shapes as string[]) || defaultShapes
-  const floors = (config?.sortiment?.floors as string[]) || defaultFloors
+  const floors = cakeFloorOptions(config?.sortiment?.floors as Floors[] | undefined)
   const coatings = (config?.decor?.coatings as string[]) || defaultCoatings
   const colorOptions: ColorOption[] = normalizeColorOptions(config?.decor?.colors as Array<string | ColorOption>)
   const decorTypes = (config?.decor?.decorTypes as string[]) || defaultDecorTypes
@@ -528,7 +528,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                     {cake.cakeType && (
                       <div className="bg-primary/50 p-4 rounded-2xl">
                         <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
-                        <p className="font-bold text-secondary text-lg">{cake.cakeType}</p>
+                        <p className="font-bold text-secondary text-lg">{[cake.cakeType, formatCakeExclusions(cake.details?.excludedIngredients)].filter(Boolean).join(' · ')}</p>
                       </div>
                     )}
                     {cake.weight && (
@@ -821,7 +821,10 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                               <label className="block text-sm font-medium text-secondary/80 mb-1">Greutate</label>
                               <select
                                 value={cake.weight ?? ''}
-                                onChange={(e) => patchCake({ weight: e.target.value || null })}
+                                onChange={(e) => {
+                                  const weight = e.target.value || null
+                                  patchCake({ weight, ...(isTieredCakeWeight(weight) && !cake.floors ? { floors: '2' } : {}) })
+                                }}
                                 className="input-neumorphic w-full text-secondary min-w-0"
                               >
                                 <option value="">— Selectează —</option>
@@ -861,6 +864,9 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                                 className="input-neumorphic w-full text-secondary min-w-0"
                               >
                                 <option value="">— Selectează —</option>
+                                {cake.floors && !floors.some(floor => floor === cake.floors) && (
+                                  <option value={cake.floors} disabled>{cake.floors} (comandă existentă)</option>
+                                )}
                                 {floors.map((opt) => (
                                   <option key={opt} value={opt}>{opt}</option>
                                 ))}
@@ -883,6 +889,11 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                               : <p className="text-sm text-secondary/80">Aceeași livrare ca la primul tort.</p>}
                           </div>}
                           {(cake.id || cake.cakeType) && <>
+                            <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients =>
+                              patchCake({ details: { ...cake.details, excludedIngredients } })} />
+                            {cakeExclusionWarnings(decoration, cake.details?.excludedIngredients).length > 0 && (
+                              <p className="text-sm font-semibold text-amber-900">Trebuie exclus un ingredient? Adaugă-l ca să apară lângă tipul tortului.</p>
+                            )}
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 border-t border-primary/30 pt-3">
                               {([
                                 { key: 'coating', label: 'Îmbrăcat în', options: coatings },

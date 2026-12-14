@@ -22,6 +22,7 @@ export function cakeFields(cakes: CakeData[]) {
     shape: cake.shape || null,
     floors: cake.floors || null,
     decoration: cake.details?.decoration,
+    excludedIngredients: cake.details?.excludedIngredients,
     delivery: cake.details?.delivery ?? null,
   })).filter(cake => cake.cakeType || cake.weight || cake.customWeight || cake.shape || cake.floors)
 }

@@ -34,7 +34,7 @@ async function fixture(t) {
     const url = new URL(request.url())
     if (url.origin !== origin) return route.abort()
     if (request.isNavigationRequest()) {
-      return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div><script src="/app.js"></script>' })
+      return route.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><div id="root"></div><script src="/app.js"></script>' })
     }
     if (url.pathname === '/app.js') {
       const admin = new URL(request.frame().url()).pathname.startsWith('/admin')
@@ -215,4 +215,55 @@ test('new stores can opt into pickup without submitting a role or location overr
   assert.deepEqual((await create).postDataJSON(), {
     username: 'Nord', password: 'new-password', isDeliveryLocation: true,
   })
+})
+
+test('resuming a cake validates step one, defaults to two tiers and confirms all missing exclusions before sending', async t => {
+  const page = await (await fixture(t)).newPage()
+  await page.route('**/api/upload/*/photos', route => route.fulfill({
+    json: { photos: [], otherProductPhotos: [], foaieDeZahar: null },
+  }))
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  const submissions = []
+  await page.route('**/api/orders', route => {
+    submissions.push(route.request().postDataJSON())
+    return route.fulfill({ json: { id: 'one', orderNumber: 321 } })
+  })
+  const click = text => page.getByText(text, { exact: true }).first().click()
+  const next = () => page.getByRole('button', { name: /URMĂTORUL/ }).first().click()
+  await login(page, '/login', 'TEST-LOCAL')
+  await page.getByText('Comandă nouă').waitFor()
+  await page.goto(origin + '/?step=4')
+  await page.getByText(/Verifică înainte de a continua/).waitFor()
+  await page.waitForURL(/step=1/)
+  await page.getByRole('button', { name: /Ridicare din cofetărie/ }).click()
+  await click('ALINA')
+  await page.getByPlaceholder('Introduceți numele clientului...').fill('Test')
+  await page.locator('input[type=date]').fill('2099-12-24')
+  await next()
+  await click('MOUSSE DE VANILIE')
+  await click('3 KG')
+  await page.getByRole('button', { name: '2 ETAJE', pressed: true }).waitFor()
+  await page.getByRole('button', { name: /ROTUND/ }).click()
+  await click('+ Fără ingredient')
+  await page.getByLabel('Ingredient de exclus 1').fill('nuci')
+  await next()
+  await click('FRIȘCĂ')
+  await click('SIMPLU')
+  await page.getByPlaceholder(/Descrieți decorațiunile/).fill('Fără nuci și alune')
+  await page.getByPlaceholder(/Notați orice alte/).fill('Fara cocos')
+  await next()
+  await page.getByText(/TRIMITE COMANDA/).click()
+  const confirm = page.getByRole('button', { name: /Trimite comanda oricum/ })
+  await confirm.waitFor()
+  assert.match(await confirm.innerText(), /fără alune/)
+  assert.match(await confirm.innerText(), /fără cocos/)
+  assert.doesNotMatch(await confirm.innerText(), /fără nuci/)
+  assert.equal(submissions.length, 0)
+  await Promise.all([page.waitForResponse(origin + '/api/orders'), confirm.click()])
+  assert.equal(submissions.length, 1)
+  assert.deepEqual(submissions[0].cakes[0].details.excludedIngredients, ['nuci'])
+  assert.equal(submissions[0].cakes[0].floors, '2')
+  assert.ok(submissions[0].cakes[0].photoKey)
+  assert.deepEqual(errors, [])
 })

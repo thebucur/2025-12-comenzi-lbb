@@ -1,13 +1,15 @@
 import axios from 'axios'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { makeEmptyCake, useOrder } from '../../context/OrderContext'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import api from '../../services/api'
 import { getAbsoluteImageUrl as getAbsoluteUrl } from '../../utils/imageUrl'
 import { formatBucharestDate } from '../../utils/date'
-import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, normalizePhoneDigits } from '../../utils/phone'
-import { displayCakeType, emptyCakeDecoration, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import { formatPhoneDisplay, normalizePhoneDigits } from '../../utils/phone'
+import { getOrderEntryErrors } from '../../utils/orderEntry'
+import { cakeExclusionWarnings, displayCakeType, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
 import type { CakeDelivery } from '../../types/order.types'
+import CakeExclusionFields from '../CakeExclusionFields'
 import CakeDeliveryEditor from '../CakeDeliveryEditor'
 import CakePhotoGallery from '../CakePhotoGallery'
 import CakeExtraDetails from '../CakeExtraDetails'
@@ -37,7 +39,17 @@ function Screen4Finalizare() {
   const [, setSearchParams] = useSearchParams()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [deliveryCakeId, setDeliveryCakeId] = useState<string | null>(null)
+  const [exclusionCakeId, setExclusionCakeId] = useState<string | null>(null)
+  const [confirmedWarningKey, setConfirmedWarningKey] = useState<string | null>(null)
+  const exclusionEditor = useRef<HTMLDivElement>(null)
   const confirmedCakes = order.cakes.filter(isCakeValid)
+  const exclusionWarnings = confirmedCakes.flatMap((cake, index) => {
+    const warnings = cakeExclusionWarnings(getCakeDecoration(cake, index, order), cake.details?.excludedIngredients)
+    return warnings.length ? [{ id: cake.id, number: index + 1, warnings }] : []
+  })
+  const warningKey = JSON.stringify(exclusionWarnings)
+  const firstWarning = exclusionWarnings[0]
+  const confirmingExclusions = Boolean(firstWarning && confirmedWarningKey === warningKey)
   const cakeSessionIds = confirmedCakes.map(cake => cake.id).join(',')
   const defaultDelivery: CakeDelivery = {
     deliveryMethod: order.deliveryMethod ?? 'ridicare',
@@ -49,6 +61,15 @@ function Screen4Finalizare() {
   const [nextOrderNumber, setNextOrderNumber] = useState<number | null>(null)
   const [pdfSettings, setPdfSettings] = useState({ sendEmail: true, downloadPdf: false })
   const [modal, setModal] = useState<ModalState>({ visible: false, type: 'success', title: '', messages: [] })
+
+  function focusExclusionEditor() {
+    exclusionEditor.current?.scrollIntoView({ block: 'center' })
+    exclusionEditor.current?.querySelector<HTMLElement>('input, button')?.focus({ preventScroll: true })
+  }
+
+  useEffect(() => {
+    if (exclusionCakeId) focusExclusionEditor()
+  }, [exclusionCakeId])
 
   const showModal = (type: ModalState['type'], title: string, messages: string[], onClose?: () => void) => {
     setModal({ visible: true, type, title, messages, onClose })
@@ -165,15 +186,7 @@ function Screen4Finalizare() {
     setIsSubmitting(true)
     try {
       // Validate required fields before submission
-      const missingFields: string[] = []
-      
-      if (!order.deliveryMethod) missingFields.push('Metodă de livrare')
-      if (!order.staffName) missingFields.push('Nume angajat')
-      if (!order.clientName?.trim()) missingFields.push('Nume client')
-      if (!isCompletePhoneNumber(order.phoneNumber)) {
-        missingFields.push(getPhoneValidationError(order.phoneNumber) || 'Număr de telefon invalid')
-      }
-      if (!order.pickupDate) missingFields.push('Data ridicării')
+      const missingFields = getOrderEntryErrors(order)
       
       const startedCakes = order.cakes.filter(isCakeStarted)
       const hasAnyCake = startedCakes.length > 0
@@ -199,6 +212,12 @@ function Screen4Finalizare() {
           '',
           'Vă rugăm să completați toate câmpurile obligatorii.',
         ])
+        setIsSubmitting(false)
+        return
+      }
+
+      if (firstWarning && !confirmingExclusions) {
+        setConfirmedWarningKey(warningKey)
         setIsSubmitting(false)
         return
       }
@@ -450,14 +469,23 @@ function Screen4Finalizare() {
               <p className="font-bold text-secondary">🚫 NU ARE TORT</p>
             </div>
           ) : (
-            confirmedCakes.map((cake, index) => (
-              <section key={cake.id} aria-labelledby={`summary-cake-${cake.id}`} className="space-y-4 rounded-2xl border border-secondary/15 p-4 md:col-span-2">
+            confirmedCakes.map((cake, index) => {
+              const exclusions = formatCakeExclusions(cake.details?.excludedIngredients)
+              return <section key={cake.id} aria-labelledby={`summary-cake-${cake.id}`} className="space-y-4 rounded-2xl border border-secondary/15 p-4 md:col-span-2">
                 <h4 id={`summary-cake-${cake.id}`} className="font-bold text-secondary">Tort {index + 1}</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {cake.cakeType && (
                     <div className="bg-primary/50 p-4 rounded-2xl md:col-span-2">
                       <p className="text-sm text-secondary/60 mb-1">Tip tort</p>
-                      <p className="font-bold text-secondary">{displayCakeType(cake)}</p>
+                      <p className="break-words font-bold text-secondary">
+                        {displayCakeType(cake)}{exclusions && <span className="text-amber-900"> · {exclusions}</span>}
+                      </p>
+                      {exclusionCakeId === cake.id && <div ref={exclusionEditor} className="mt-3">
+                        <CakeExclusionFields ingredients={cake.details?.excludedIngredients} onChange={excludedIngredients => {
+                          updateOrder(current => ({ cakes: current.cakes.map(item => item.id === cake.id
+                            ? { ...item, details: { ...item.details, excludedIngredients } } : item) }))
+                        }} />
+                      </div>}
                     </div>
                   )}
                   {cake.weight && (
@@ -510,7 +538,7 @@ function Screen4Finalizare() {
                   onCancel={() => setDeliveryCakeId(null)}
                 />}
               </section>
-            ))
+            })
           )}
         </div>
 
@@ -591,12 +619,13 @@ function Screen4Finalizare() {
           Adaugă produse
         </button>
         <button
+          type="button"
           onClick={handleSubmit}
           disabled={isSubmitting || deliveryCakeId !== null}
-          className={`px-16 py-6 rounded-3xl font-bold text-2xl transition-all duration-300 ${
+          className={`w-full max-w-xl rounded-3xl px-5 py-5 font-bold transition-all duration-300 sm:px-8 ${
             isSubmitting
               ? 'bg-gray-300 text-gray-400 cursor-not-allowed shadow-neumorphic-inset'
-              : 'btn-active hover:scale-105 shadow-glow-purple'
+              : confirmingExclusions ? 'bg-red-700 text-white hover:bg-red-800' : 'btn-active hover:scale-105 shadow-glow-purple'
           }`}
         >
           {isSubmitting ? (
@@ -607,12 +636,29 @@ function Screen4Finalizare() {
               </svg>
               Se trimite...
             </span>
-          ) : (
-            <span className="flex items-center gap-3">
-              🚀 TRIMITE COMANDA
-            </span>
-          )}
+          ) : confirmingExclusions && firstWarning ? (
+            <>
+              <span className="block text-base">Sigur nu trebuie excluse ingrediente?</span>
+              {exclusionWarnings.map(({ id, number, warnings }) => (
+                <span key={id} className="mt-2 block break-words text-sm">
+                  {confirmedCakes.length > 1 && <span className="block">Tort {number}</span>}
+                  {warnings.map(({ source, phrases }) => (
+                    <span key={source} className="block">{source} · {phrases.join(' · ')}</span>
+                  ))}
+                </span>
+              ))}
+              <span className="mt-2 block text-lg">Trimite comanda oricum</span>
+            </>
+          ) : <span className="text-xl sm:text-2xl">🚀 TRIMITE COMANDA</span>}
         </button>
+        <p role="status" className="sr-only">{confirmingExclusions ? 'Verifică atenționarea înainte de a trimite comanda.' : ''}</p>
+        {confirmingExclusions && firstWarning && <button type="button" disabled={isSubmitting}
+          className="btn-neumorphic w-full max-w-xl rounded-3xl px-5 py-5 text-lg font-bold text-secondary disabled:opacity-50"
+          onClick={() => {
+            setConfirmedWarningKey(null)
+            if (exclusionCakeId === firstWarning.id) focusExclusionEditor()
+            else setExclusionCakeId(firstWarning.id)
+          }}>Mergi la ingrediente de exclus</button>}
       </div>
 
       {/* Custom Modal */}

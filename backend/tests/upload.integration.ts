@@ -44,10 +44,15 @@ test('simultaneous QR uploads respect each limit, cancellation and order linking
   const grant = await qr(cake, 'model')
   assert.equal((await upload(other, 'model', grant)).status, 401)
   assert.equal((await upload(cake, 'sugar', grant)).status, 401)
+  const delivery = { deliveryMethod: 'ridicare', location: 'NORD', pickupDate: '2099-12-25', pickupTime: '15:30' }
+  const decoration = { coating: 'Frișcă', decorType: 'Simplu' }
   const response = await post('/orders', {
     idempotencyKey: randomUUID(), clientName: 'Test', pickupDate: '2099-12-24', phoneNumber: '0700000000',
     deliveryMethod: 'ridicare', location: username, staffName: 'Test', coating: 'Frișcă', decorType: 'Simplu',
-    cakes: [{ cakeType: 'Vanilie', weight: '1 KG', position: 1, photoKey: cake }], uploadSessionId: other,
+    cakes: [
+      { cakeType: 'Vanilie', weight: '1 KG', position: 1, photoKey: cake, details: { decoration, excludedIngredients: ['fără nuci'] } },
+      { cakeType: 'Cacao', weight: '1 KG', position: 2, details: { delivery, decoration, excludedIngredients: ['cocos'] } },
+    ], uploadSessionId: other,
   }, staff)
   assert.equal(response.status, 201)
   const order = await response.json()
@@ -60,9 +65,19 @@ test('simultaneous QR uploads respect each limit, cancellation and order linking
   const original = await fetch(url)
   assert.equal(original.status, 200)
   assert.deepEqual(Buffer.from(await original.arrayBuffer()), png)
-  const saved = await post('/orders/' + order.id, { expectedUpdatedAt: order.updatedAt, removePhotoIds: [sugar.id] }, staff, 'PUT')
+  assert.deepEqual(order.cakes[0].details.excludedIngredients, ['nuci'])
+  const saved = await post('/orders/' + order.id, {
+    expectedUpdatedAt: order.updatedAt, removePhotoIds: [sugar.id],
+    cakes: [{ id: order.cakes[0].id }, { id: order.cakes[1].id, excludedIngredients: ['migdale'] }],
+  }, staff, 'PUT')
   assert.equal(saved.status, 200)
-  assert.equal((await saved.json()).photos.length, 5)
+  const updated = await saved.json()
+  assert.equal(updated.photos.length, 5)
+  assert.equal(updated.cakes[0].photoKey, cake)
+  assert.deepEqual(updated.cakes[0].details.excludedIngredients, ['nuci'])
+  assert.deepEqual(updated.cakes[1].details.excludedIngredients, ['migdale'])
+  assert.deepEqual(updated.cakes[1].details.delivery, { ...delivery, address: null })
+  assert.equal((await post('/orders/' + order.id + '/generate-pdf', { sendEmail: false }, staff)).status, 200)
   assert.notEqual((await fetch(url)).status, 200)
   const cancelled = randomUUID()
   const ticket = await qr(cancelled, 'other')
