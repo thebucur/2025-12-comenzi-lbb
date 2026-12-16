@@ -1,6 +1,7 @@
 import { Request, Response } from 'express'
 import { Prisma } from '@prisma/client'
 import prisma from '../lib/prisma'
+import { passwordMinimum, validNewPassword } from '../utils/password'
 import { InvalidCakeDetails, normalizeCakeDetails } from '../utils/cakeDetails'
 import { normalizeOrderCakes, normalizeOrderFields, requireOrderContent, validateCakeDates } from '../utils/orderValidation'
 import { applyOrderPhotoEdits, readPhotoRemovals, stageOrderPhotos, type StagedOrderPhoto } from '../services/edit-order-photos'
@@ -229,9 +230,9 @@ async function saveUser(req: Request, res: Response, id?: string) {
       return res.status(400).json({ error: 'Nume de utilizator invalid sau rezervat.' })
     }
     const changePassword = !existing || (password !== undefined && password !== '')
-    const minimum = admin ? 12 : 8
-    if (changePassword && (typeof password !== 'string' || password.trim().length < minimum || Buffer.byteLength(password) > 72)) {
-      return res.status(400).json({ error: `Parola trebuie să aibă minimum ${minimum} caractere și maximum 72 de octeți.` })
+    const role = existing?.role ?? 'STORE'
+    if (changePassword && !validNewPassword(password, role)) {
+      return res.status(400).json({ error: `Parola trebuie să aibă minimum ${passwordMinimum(role)} caractere și maximum 72 de octeți.` })
     }
     const hash = changePassword ? await bcrypt.hash(password, 12) : undefined
     if (!id && hash) {

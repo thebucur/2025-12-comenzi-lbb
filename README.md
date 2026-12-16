@@ -37,7 +37,7 @@ DATABASE_URL=postgresql://user:password@127.0.0.1:5432/cake_ordering?schema=publ
 HOST=127.0.0.1
 PORT=5000
 ORDER_EDIT_SESSION_SECRET=<random secret of at least 32 characters>
-LBB_INITIAL_ADMIN_PASSWORD=<unique administrator password of at least 12 characters>
+LBB_INITIAL_ADMIN_PASSWORD=<unique administrator password of at least 8 characters>
 LBB_INITIAL_LAB_PASSWORD=<separate laboratory password of at least 12 characters>
 ```
 

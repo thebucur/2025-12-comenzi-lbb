@@ -1,5 +1,6 @@
 import bcrypt from 'bcrypt'
 import type { PrismaClient } from '@prisma/client'
+import { passwordMinimum, validNewPassword } from '../utils/password'
 
 type Account = 'ADMIN' | 'LABORATORY'
 
@@ -19,8 +20,8 @@ async function ensureAccount(db: PrismaClient, role: Account, recover: boolean) 
     console.warn('Lipsește LABORATOR. Configurează LBB_INITIAL_LAB_PASSWORD pentru inițializare.')
     return
   }
-  if (!input || input.trim().length < 12 || Buffer.byteLength(input) > 72) {
-    throw new Error('Setează ' + variable + ' (minimum 12 caractere, maximum 72 de octeți).')
+  if (!validNewPassword(input, role)) {
+    throw new Error(`Setează ${variable} (minimum ${passwordMinimum(role)} caractere, maximum 72 de octeți).`)
   }
   const password = await bcrypt.hash(input, 12)
   if (existing) {

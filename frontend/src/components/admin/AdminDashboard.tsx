@@ -2087,12 +2087,13 @@ function AdminDashboard() {
                   </label>
                   <input
                     id="accountPassword"
+                    minLength={8}
                     autoComplete="new-password"
                     type="password"
                     value={userFormData.password}
                     onChange={(e) => setUserFormData({ ...userFormData, password: e.target.value })}
                     className="input-neumorphic w-full text-secondary placeholder:text-secondary/40"
-                    placeholder="••••••••"
+                    placeholder="Minimum 8 caractere"
                   />
                 </div>
                 {editingStore && <div className="flex items-center gap-3">
@@ -2111,7 +2112,8 @@ function AdminDashboard() {
               <div className="flex gap-4 mt-8">
                 <button
                   onClick={handleSaveUser}
-                  disabled={!editingStore && !userFormData.password.trim()}
+                  disabled={(!editingUser || !editingStore || userFormData.password !== '') &&
+                    Array.from(userFormData.password.trim()).length < 8}
                   className="flex-1 btn-active px-6 py-4 rounded-2xl font-bold hover:scale-105 transition-all disabled:opacity-50"
                 >
                   ✓ Salvează
