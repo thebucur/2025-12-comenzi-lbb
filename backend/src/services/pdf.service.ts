@@ -7,6 +7,7 @@ import sharp from 'sharp'
 import crypto from 'crypto'
 import { formatPhoneDisplay } from '../utils/phone'
 import { deliveryKey, getCakeDetails } from '../utils/cakeDetails'
+import { drawProductList, productList } from './other-products-columns'
 
 // Use Railway persistent volume for production, local directory for development
 // Railway volume should be mounted at /app/storage
@@ -499,7 +500,10 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
 
     if (order.otherProducts?.trim()) {
       doc.moveDown(0.4)
-      addField('Alte produse', order.otherProducts, { highlightColor: '#FFFF00' })
+      const list = productList(removeDiacritics(order.otherProducts))
+      if (!list || !drawProductList(doc, list, leftColumnWidth, pageBottomY, { fontBold, labelColor, textColor })) {
+        addField('Alte produse', order.otherProducts, { highlightColor: '#FFFF00' })
+      }
     }
 
     if (otherProductPhotos.length) {

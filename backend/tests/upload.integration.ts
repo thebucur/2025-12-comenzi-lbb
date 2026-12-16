@@ -49,6 +49,7 @@ test('simultaneous QR uploads respect each limit, cancellation and order linking
   const response = await post('/orders', {
     idempotencyKey: randomUUID(), clientName: 'Test', pickupDate: '2099-12-24', phoneNumber: '0700000000',
     deliveryMethod: 'ridicare', location: username, staffName: 'Test', coating: 'Frișcă', decorType: 'Simplu',
+    otherProducts: ['Pachet', '', ...Array.from({ length: 210 }, (_, i) => 'PRODUS' + String(i).padStart(3, '0')), '"Mesaj final"'].join('\n'),
     cakes: [
       { cakeType: 'Vanilie', weight: '1 KG', position: 1, photoKey: cake, details: { decoration, excludedIngredients: ['fără nuci'] } },
       { cakeType: 'Cacao', weight: '1 KG', position: 2, details: { delivery, decoration, excludedIngredients: ['cocos'] } },
@@ -57,6 +58,7 @@ test('simultaneous QR uploads respect each limit, cancellation and order linking
   assert.equal(response.status, 201)
   const order = await response.json()
   assert.equal(order.photos.length, 6)
+  assert.ok(order.otherProducts.includes('PRODUS209'))
   assert.equal((await upload(cake, 'model', grant)).status, 409)
   const sugar = order.photos.find((p: { isFoaieDeZahar: boolean }) => p.isFoaieDeZahar)
   assert.equal(sugar.cakeKey, cake)

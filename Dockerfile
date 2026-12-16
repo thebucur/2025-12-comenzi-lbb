@@ -22,5 +22,6 @@ COPY backend/src ./src
 COPY backend/scripts ./scripts
 RUN npx tsc && npm prune --production
 
-# Start: wait for DB, apply migrations, run server
+# Enforce the production checks before applying migrations and starting the API.
+ENV NODE_ENV=production
 CMD ["sh", "-c", "node scripts/wait-for-db.js && node scripts/deploy-db.js && node dist/server.js"]
