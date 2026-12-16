@@ -2,8 +2,6 @@ import express from 'express'
 import cors from 'cors'
 import dotenv from 'dotenv'
 import path from 'path'
-import { PrismaClient } from '@prisma/client'
-import bcrypt from 'bcrypt'
 import prisma from './lib/prisma'
 import ordersRoutes from './routes/orders.routes'
 import uploadRoutes from './routes/upload.routes'
@@ -35,209 +33,7 @@ if (!envLoaded) {
 }
 
 // Build marker to verify deployed code version
-const BUILD_VERSION = 'pdf-unique-20251223'
-
-// Function to automatically seed the database
-async function seedDatabase() {
-  const prisma = new PrismaClient()
-  try {
-    console.log('🌱 Starting database seed...')
-    
-    // Test database connection
-    await prisma.$connect()
-    console.log('✅ Database connection established')
-    
-    // Initialize order counter
-    await prisma.orderCounter.upsert({
-      where: { id: 'main-counter' },
-      update: {},
-      create: {
-        id: 'main-counter',
-        lastOrder: 0,
-      },
-    })
-    console.log('✅ Order counter initialized')
-
-    // Create default admin user if it doesn't exist
-    const adminPassword = await bcrypt.hash('0000', 10)
-    const adminUser = await prisma.user.upsert({
-      where: { username: 'admin' },
-      update: {}, // Never reset the existing administrator password on startup.
-      create: {
-        username: 'admin',
-        password: adminPassword,
-      },
-    })
-
-    // Verify the admin user was created/updated
-    const verifyUser = await prisma.user.findUnique({
-      where: { username: 'admin' },
-    })
-
-    if (!verifyUser) {
-      throw new Error('Failed to create admin user - user not found after creation')
-    }
-
-    console.log(`✅ Admin user ID: ${verifyUser.id}`)
-
-    // Seed default location users with staff names as sub-categories
-    const DEFAULT_STAFF_NAMES = ['ALINA', 'DANA', 'MIRELA', 'LIVIA']
-    const LOCATION_USERS = ['CARAIMAN', 'NORD', 'TIMKEN', 'LABORATOR', 'CENTRU']
-    const defaultPassword = await bcrypt.hash('0000', 10)
-
-    for (const username of LOCATION_USERS) {
-      const existing = await prisma.user.findUnique({ where: { username } })
-      if (!existing) {
-        await prisma.user.create({
-          data: {
-            username,
-            password: defaultPassword,
-            staffNames: DEFAULT_STAFF_NAMES,
-          },
-        })
-        console.log(`✅ Created location user: ${username}`)
-      } else {
-        const currentStaff = Array.isArray(existing.staffNames) ? existing.staffNames : []
-        if (currentStaff.length === 0) {
-          await prisma.user.update({
-            where: { username },
-            data: { staffNames: DEFAULT_STAFF_NAMES },
-          })
-          console.log(`✅ Updated location user staffNames: ${username}`)
-        } else {
-          console.log(`✅ Location user already exists: ${username}`)
-        }
-      }
-    }
-
-    // Remove old staff-as-users entries (ALINA, DANA, MIRELA, LIVIA should not be top-level users)
-    for (const staffName of DEFAULT_STAFF_NAMES) {
-      const oldUser = await prisma.user.findUnique({ where: { username: staffName } })
-      if (oldUser) {
-        const hasOrders = await prisma.order.count({ where: { pickedUpByUserId: oldUser.id } })
-        const hasInventories = await prisma.inventory.count({ where: { userId: oldUser.id } })
-        if (hasOrders === 0 && hasInventories === 0) {
-          await prisma.user.delete({ where: { id: oldUser.id } })
-          console.log(`🗑️ Removed old staff-as-user: ${staffName}`)
-        } else {
-          console.log(`⚠️ Cannot remove ${staffName} - has ${hasOrders} orders and ${hasInventories} inventories linked`)
-        }
-      }
-    }
-
-    console.log('✅ Database seeded successfully!')
-
-    // Seed inventory products if they don't exist
-    const categoriesCount = await prisma.inventoryCategory.count()
-    if (categoriesCount === 0) {
-      console.log('🌱 Seeding inventory products...')
-      await seedInventoryProducts(prisma)
-      console.log('✅ Inventory products seeded successfully!')
-    } else {
-      console.log(`✅ Inventory products already exist (${categoriesCount} categories)`)
-    }
-  } catch (error) {
-    console.warn('⚠️ Seeding warning (continuing anyway):', error)
-    // Don't fail startup if seeding fails - admin might already exist
-  } finally {
-    await prisma.$disconnect()
-  }
-}
-
-// Inventory products seeding function
-async function seedInventoryProducts(prismaClient: PrismaClient) {
-  const INVENTORY_CATEGORIES = [
-    {
-      name: 'PRODUSE LA BUCATA',
-      units: ['buc.', 'g.', 'tv'],
-      defaultUnit: 'buc.',
-      products: [
-        'Amandina', 'Ora 12', 'Ecler frisca', 'Ecler vanilie farta', 'Ecler fistic',
-        'Ecler cafea', 'Ecler ciocolata', 'Ecler caramel sarat', 'Savarine', 'Blanche',
-        'Kremsnit', 'Extraordinar', 'Mousse X3', 'Mousse fructe de padure', 'Tiramisu cupa',
-        'Mura', 'Mousse Snyx / felie', 'Visine pe tocuri', 'Mambo', 'Paris Brest',
-        'Pavlova', 'Cannolo siciliani', 'Mini tort amandina', 'Mini tort inima',
-        'Mousse fistic', 'Mousse Rocher', 'Pina Colada', 'Pearl', 'Mousse Kaffa',
-      ],
-    },
-    {
-      name: 'PRODUSE KG',
-      units: ['tv', 'plt', 'rand'],
-      defaultUnit: 'tv',
-      products: [
-        'Saratele', 'Placinta cu mere dulce', 'Placinta cu branza', 'Gobs', 'Turtite cu stafide',
-        'Pricomigdale', 'Cornulete', 'Cracker vanzare', 'Cracker cafea', 'Minichoux',
-        'Mini eclere', 'Mini eclere cu fistic', 'Mini Paris Brest', 'Minitarte', 'Raffaella',
-        'Caramel', 'Meringue', 'Ardealul', 'Tavalita', 'Rulouri vanilie',
-        'Rulouri ciocolata', 'Praj cu branza si lam', 'Linzer', 'Alba ca zapada', 'Dubai',
-        'Dubai fara zahar', 'Rulada Dubai', 'Mini Excellent', 'Mini Rocher', 'Mix fructe',
-      ],
-    },
-    {
-      name: 'TORTURI SI TARTE',
-      units: ['felie', 'buc.'],
-      defaultUnit: 'felie',
-      products: [
-        'Tort belcolade intreg', 'Tort belcolade feliat', 'Tort fructe de padure', 'Tort mousse X3',
-        'Tort de zmeure', 'Tort de mure', 'Tort Ness feliat', 'Tort amarena',
-        'Tort fara zahar', 'Tort padurea neagra', 'Tort Snyx', 'Tort Oreo',
-        'Tarta cu branza', 'Bavareza cu portocale', 'Tort de biscuiti', 'Tort Mambo',
-        'Tort fistic, ciocolata, zmeure', 'Tort Ferrero Rocher', 'Cinnamon clasic',
-        'Cinnamon fistic', 'Cinnamon cafea',
-      ],
-    },
-    {
-      name: 'PATISERIE',
-      units: ['tv', 'plt'],
-      defaultUnit: 'tv',
-      products: [
-        'Pateuri cu branza', 'Strudele cu mere', 'Rulouri cu branza', 'Mini pateuri',
-        'Mini ciuperci', 'Mini carne', 'Cozonac', 'Pasca', 'Croissant zmeure', 'Croissant fistic',
-      ],
-    },
-    {
-      name: 'ALTELE',
-      units: ['buc.', 'g.'],
-      defaultUnit: 'buc.',
-      products: ['Alune', 'Mucenici', 'Cozonac fara zahar'],
-    },
-    {
-      name: 'POST',
-      units: ['tv', 'plt', 'rand'],
-      defaultUnit: 'tv',
-      products: [
-        'Minciunele', 'Placinta cu dovleac', 'Placinta cu mere', 'Negresa',
-        'Baclava', 'Sarailie', 'Sarailie fara zahar', 'Salam de biscuiti',
-      ],
-    },
-  ]
-
-  for (let i = 0; i < INVENTORY_CATEGORIES.length; i++) {
-    const categoryData = INVENTORY_CATEGORIES[i]
-    
-    const category = await prismaClient.inventoryCategory.create({
-      data: {
-        name: categoryData.name,
-        units: categoryData.units,
-        defaultUnit: categoryData.defaultUnit,
-        displayOrder: i,
-      },
-    })
-
-    // Create products for this category
-    for (let j = 0; j < categoryData.products.length; j++) {
-      await prismaClient.inventoryProduct.create({
-        data: {
-          categoryId: category.id,
-          name: categoryData.products[j],
-          displayOrder: j,
-        },
-      })
-    }
-
-    console.log(`✅ Created category "${category.name}" with ${categoryData.products.length} products`)
-  }
-}
+const BUILD_VERSION = process.env.RAILWAY_GIT_COMMIT_SHA || 'lbb-recovery-e4c802b'
 
 const app = express()
 const PORT = parseInt(process.env.PORT || '5000', 10)
@@ -480,12 +276,12 @@ app.use((req, res) => {
   })
 })
 
-// Initialize database (seed) before starting server
-seedDatabase().then(() => {
+// Check the legacy projection without seeding or synchronizing the database.
+prisma.user.findFirst({ select: { isDeliveryLocation: true } }).then(() => {
   startServer()
-}).catch((error) => {
-  console.error('❌ Failed to seed database, starting server anyway:', error)
-  startServer()
+}).catch(() => {
+  console.error('Restore the legacy location field before starting this recovery build.')
+  process.exit(1)
 })
 
 function startServer() {
