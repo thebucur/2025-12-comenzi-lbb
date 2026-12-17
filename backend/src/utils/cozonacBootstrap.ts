@@ -51,16 +51,19 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const version = createHash('sha256').update(JSON.stringify([userId, period, base, ordersVersion, stockVersion])).digest('hex')
   if (previous === version) return null
 
-  const orders = await tx.cozonacOrder.findMany({
+  const rows = await tx.cozonacOrder.findMany({
     where: orderScope,
     select: {
-      id: true, number: true, locationId: true, locationName: true, method: true, address: true,
+      id: true, number: true, createdById: true, locationId: true, locationName: true, method: true, address: true,
       clientName: true, phone: true, pickupDay: true, pickupTime: true, staffName: true, advance: true,
       notes: true, protocol: true, cakeOrderId: true, cakeOrderNumber: true, items: true, preparedAt: true,
       sentAt: true, printedAt: true, sentFrom: true, deliveredAt: true, dispatchId: true,
     },
     orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
   })
+  const orders = rows.map(({ createdById, ...order }) => ({
+    ...order, canEdit: !admin && (globalView || createdById === userId),
+  }))
   const balances = await tx.cozonacBalance.findMany({
     where: locationScope, orderBy: [{ locationId: 'asc' }, { name: 'asc' }, { size: 'asc' }],
   })

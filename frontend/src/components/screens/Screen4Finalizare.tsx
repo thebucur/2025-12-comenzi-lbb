@@ -666,7 +666,7 @@ function Screen4Finalizare() {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onClick={closeModal}>
           <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
           <div
-            className="relative card-neumorphic max-w-md w-full animate-[modalIn_0.3s_ease-out]"
+            className="modal-panel relative card-neumorphic max-w-md w-full animate-[modalIn_0.3s_ease-out]"
             onClick={e => e.stopPropagation()}
           >
             <div className="flex flex-col items-center text-center">

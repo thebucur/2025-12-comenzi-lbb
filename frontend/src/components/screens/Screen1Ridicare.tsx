@@ -188,7 +188,7 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
       {/* Staff Settings Modal */}
       {showStaffSettings && (
         <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="glass-card max-w-md w-full p-8 animate-float">
+          <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
             <h3 className="text-2xl font-bold text-gradient mb-6">Gestionare nume personal</h3>
             <div className="space-y-3 mb-6">
               {staffNames.map((name) => (
@@ -203,13 +203,13 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
                 </div>
               ))}
             </div>
-            <div className="flex gap-3 mb-6">
+            <div className="flex flex-col sm:flex-row gap-3 mb-6">
               <input
                 type="text"
                 value={newStaffName}
                 onChange={(e) => setNewStaffName(e.target.value)}
                 placeholder="Nume nou..."
-                className="input-neumorphic flex-1 text-secondary placeholder:text-secondary/40"
+                className="input-neumorphic min-w-0 sm:flex-1 text-secondary placeholder:text-secondary/40"
                 onKeyPress={(e) => e.key === 'Enter' && handleAddStaff()}
               />
               <button
@@ -314,7 +314,7 @@ function Screen1Ridicare({ defaultToPickup = false }: { defaultToPickup?: boolea
       {/* Tomorrow Alert */}
       {showTomorrowAlert && (
         <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="glass-card max-w-md w-full p-8 animate-float">
+          <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
             <div className="text-6xl text-center mb-6">⚠️</div>
             <h3 className="text-2xl font-bold text-center text-amber-600 mb-4">
               VERIFICAȚI DISPONIBILITATEA LIVRĂRII ÎN LABORATOR!

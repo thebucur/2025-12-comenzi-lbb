@@ -507,7 +507,7 @@ function InventoryView() {
       {/* PDF Missing Popup */}
       {showPDFMissingPopup && (
         <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="glass-card max-w-md w-full p-8 animate-float">
+          <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
             <h3 className="text-2xl font-bold text-secondary mb-4">
               Inventarul final încă nu a fost transmis.
             </h3>
@@ -533,7 +533,7 @@ function InventoryView() {
       {/* Print confirmation modal */}
       {showPrintModal && (
         <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="glass-card max-w-md w-full p-8 animate-float">
+          <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
             <div className="text-center mb-6">
               {!printResult ? (
                 <>

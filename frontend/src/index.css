@@ -16,10 +16,28 @@
 
   #root {
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: clip;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
 
 @layer components {
+  .modal-panel {
+    max-height: 100%;
+    max-height: min(100%, calc(100dvh - 2rem - env(safe-area-inset-bottom, 0px)));
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  /* Touch devices scroll the whole page, including expanded sections. */
+  @media (min-width: 1024px) and (pointer: fine) {
+    .cozonac-section-body {
+      height: min(32rem, 65dvh);
+      overflow: auto;
+    }
+  }
+
   /* Neumorphic Button */
   .btn-neumorphic {
     background-color: #E8E9F3;

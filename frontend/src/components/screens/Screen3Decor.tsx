@@ -474,7 +474,7 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
         {/* Upload Type Modal */}
         {uploadModalType && (
           <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="glass-card max-w-md w-full p-8 animate-float">
+            <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
               <h3 className="text-2xl font-bold text-gradient mb-6 text-center">
                 {uploadModalType === 'photos' ? '📸 Încarcă Poze' : '📄 Încarcă Foaie de Zahar'}
               </h3>
@@ -547,7 +547,7 @@ function Screen3Decor({ cake }: { cake?: OrderCake }) {
 
         {showQRCode && (
           <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="glass-card max-w-lg w-full p-8 animate-float">
+            <div className="modal-panel glass-card max-w-lg w-full p-8 animate-float">
               <h3 className="text-2xl font-bold text-gradient mb-6 text-center">📱 Scanați codul QR</h3>
               <p className="text-center text-secondary/70 mb-6">
                 Scanați cu telefonul. Codul este valabil 15 minute, până la salvarea sau anularea comenzii.

@@ -20,6 +20,8 @@ export const COZONAC_CATALOG: readonly CozonacProduct[] = [
   { key: 'fistic', name: 'Fistic', size: 'small' },
   { key: 'dubai', name: 'Dubai', size: 'small' },
   { key: 'fara-zahar', name: 'Fără zahăr', size: 'large' },
+  // Keep the manual key so existing balances, dispatches and reversals share the same stock.
+  { key: 'custom:large:babka', name: 'Babka', size: 'large' },
 ]
 
 export class CozonacInputError extends Error {
@@ -58,7 +60,9 @@ export function parseCozonacItems(
       throw new CozonacInputError('Verifică numele și mărimea produsului.')
     }
     const normalized = normalizedName(name)
-    const fixed = catalogProduct ?? COZONAC_CATALOG.find(product => normalizedName(product.name) === normalized)
+    const fixed = catalogProduct ?? COZONAC_CATALOG.find(product =>
+      normalizedName(product.name) === normalized && (product.size === size || !product.key.startsWith('custom:')),
+    )
     if (!normalized || (fixed && (fixed.size !== size || normalized !== normalizedName(fixed.name)))) {
       throw new CozonacInputError('Verifică numele și mărimea produsului.')
     }

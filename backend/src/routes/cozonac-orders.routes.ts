@@ -1,7 +1,7 @@
-import type { Prisma } from '@prisma/client'
+import type { CozonacOrder, Prisma } from '@prisma/client'
 import { Router, type Request, type Response } from 'express'
 import prisma from '../lib/prisma'
-import { CozonacReplayConflict, orderRequestHash } from '../utils/cozonacRequests'
+import { cozonacRequestHash, CozonacReplayConflict, orderRequestHash } from '../utils/cozonacRequests'
 import { cozonacBootstrap, cozonacPeriod } from '../utils/cozonacBootstrap'
 import { ordinarySchedule } from '../utils/orderDeliveries'
 import { isOrderAdmin as isAdmin, isLaboratory, requireOperator, requireOperationsView, requireLaboratory, requireOrderAdmin } from '../middleware/order-edit-session'
@@ -10,6 +10,7 @@ import {
   CozonacInputError,
   getCakePhoneMatches,
   parseBulkCozonacOrders,
+  parseCozonacItems,
   parseCozonacOrder,
   parseCozonacProtocol,
 } from '../utils/cozonacOrders'
@@ -141,7 +142,7 @@ router.get('/cakes', async (req, res) => {
 
 function orderTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
   return prisma.$transaction(async tx => {
-    // Order creation and protocol updates share the lock used by stock and dispatch.
+    // Order writes share the lock used by stock and dispatch.
     await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(29384617)`
     return work(tx)
   }, { isolationLevel: 'ReadCommitted', timeout: 15_000 })
@@ -223,6 +224,86 @@ router.post('/orders/bulk', requireLaboratory, async (req, res) => {
     const result = await saveOrders(req.user!, parseBulkCozonacOrders(req.body), true)
     res.status(result.status).json({ orders: result.orders })
   } catch (error) {
+    sendError(res, error)
+  }
+})
+
+async function editableOrder(db: Pick<Prisma.TransactionClient, 'cozonacOrder'>, user: Actor, id: string) {
+  const order = await db.cozonacOrder.findUnique({ where: { id } })
+  if (!order || (!isLaboratory(user) && order.createdById !== user.id)) {
+    throw new CozonacInputError('Comanda nu este disponibilă pentru editare.', 404)
+  }
+  return order
+}
+
+function editView({ createdById, requestId, requestHash, ...order }: CozonacOrder) {
+  return order
+}
+
+router.get('/orders/:id/edit', requireOperator, async (req, res) => {
+  try {
+    const order = await editableOrder(prisma, req.user!, queryString(req.params.id, 128))
+    res.set('Cache-Control', 'no-store').json(editView(order))
+  } catch (error) { sendError(res, error) }
+})
+
+router.patch('/orders/:id', requireOperator, async (req, res) => {
+  const stale = 'Comanda a fost modificată între timp. Redeschide-o înainte de a salva.'
+  try {
+    const user = req.user!
+    const id = queryString(req.params.id, 128)
+    const saved = await orderTransaction(async tx => {
+      const current = await editableOrder(tx, user, id)
+      if (req.body?.updatedAt !== current.updatedAt.toISOString()) throw new CozonacInputError(stale, 409)
+      if (!isLaboratory(user) && req.body.protocol !== undefined && req.body.protocol !== current.protocol) {
+        throw new CozonacInputError('Doar laboratorul poate schimba marcajul Protocol.', 403)
+      }
+      // Only parsed order fields are writable. Preserve the original creation replay key and hash.
+      const { requestId, ...changes } = parseCozonacOrder({ ...current, ...req.body, requestId: current.requestId })
+      const moved = changes.method !== current.method || changes.locationId !== current.locationId
+      const rescheduled = changes.pickupDay !== current.pickupDay || changes.pickupTime !== current.pickupTime
+      const itemsChanged = cozonacRequestHash([], changes.items) !== cozonacRequestHash([], parseCozonacItems(current.items))
+      const locked = current.sentAt || current.dispatchId || current.deliveredAt || current.printedAt
+      if (locked && (moved || rescheduled || itemsChanged || changes.address !== current.address)) {
+        throw new CozonacInputError('Produsele și datele de predare sunt blocate după expediere sau predare.', 409)
+      }
+      let locationName = current.locationName
+      if (moved) {
+        const site = await tx.location.findFirst({
+          where: { id: changes.locationId, isDeliveryLocation: true }, select: { name: true },
+        })
+        if (!site) throw new CozonacInputError('Locația de ridicare nu este disponibilă.')
+        locationName = site.name
+      }
+      let cakeOrderNumber = current.cakeOrderNumber
+      if (changes.cakeOrderId !== current.cakeOrderId) {
+        cakeOrderNumber = null
+        if (changes.cakeOrderId) {
+          const store = user.role === 'STORE' && user.locationId ? await tx.location.findFirst({
+            where: { id: user.locationId, isDeliveryLocation: true }, select: { name: true },
+          }) : null
+          const cake = await tx.order.findFirst({
+            where: { id: changes.cakeOrderId, ...cakeScope(user, store?.name) }, select: { orderNumber: true },
+          })
+          if (!cake) throw new CozonacInputError('Comanda de tort selectată nu este disponibilă.')
+          cakeOrderNumber = cake.orderNumber
+        }
+      }
+      return tx.cozonacOrder.update({
+        where: { id, updatedAt: current.updatedAt },
+        data: {
+          ...changes, locationName, cakeOrderNumber,
+          items: itemsChanged ? changes.items : undefined,
+          ...(!locked && current.preparedAt && (itemsChanged || moved || rescheduled) && { preparedAt: null }),
+          requestHash: current.requestHash ?? orderRequestHash(current),
+        },
+      })
+    })
+    res.json(editView(saved))
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'P2025') {
+      return res.status(409).json({ error: stale })
+    }
     sendError(res, error)
   }
 })

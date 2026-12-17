@@ -44,12 +44,24 @@ async function dashboard(t, role, query = '') {
     const req = route.request()
     const url = new URL(req.url())
     if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', body: '<main></main>' })
-    requests.push({ path: url.pathname, params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
+    requests.push({ path: url.pathname, method: req.method(), params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
+    const editable = url.pathname.match(/\/orders\/(\d+)\/edit$/)
+    if (editable) return route.fulfill({ json: {
+      id: editable[1], number: Number(editable[1]) + 1, method: 'pickup', locationId: 'lab', locationName: 'LABORATOR',
+      pickupDay: '2026-12-24', pickupTime: '10:00', phone: '0700000000', clientName: 'Ana', staffName: 'Ioana',
+      advance: 12.5, notes: 'Text', cakeOrderId: 'cake', cakeOrderNumber: 24, updatedAt: '2026-12-17T10:00:00.000Z',
+      deliveredAt: editable[1] === '3' ? '2026-12-24' : null,
+      items: [{ ...product, quantity: 1 }, { key: 'custom:small:mar', name: 'Măr', size: 'small', quantity: 2 }],
+    } })
+    if (url.pathname.endsWith('/orders/0') && req.method() === 'PATCH') {
+      return route.fulfill({ json: { ...req.postDataJSON(), number: 1, id: '0' } })
+    }
     if (url.pathname.endsWith('/orders/bulk')) return route.fulfill({ json: { orders: [{ number: 7 }] } })
     if (!url.pathname.endsWith('/bootstrap')) return route.fulfill({ json: { movements: [], reports: [], next: null } })
     const pickupDay = url.searchParams.get('from')
     const orders = ['lab', 'lab', 'shop', 'lab'].map((locationId, i) => ({
       id: String(i), number: i + 1, method: i === 1 ? 'delivery' : 'pickup', clientName: 'Client ' + i,
+      canEdit: role === 'LABORATORY' || (role === 'STORE' && i === 0),
       locationId, locationName: locationId === 'lab' ? 'LABORATOR' : 'NORD', pickupDay, pickupTime: '10:00',
       items: [{ ...product, quantity: 1 }], deliveredAt: i === 3 ? pickupDay : null,
     }))
@@ -69,9 +81,10 @@ async function dashboard(t, role, query = '') {
 }
 
 test('admin deep links cannot open editing, production, dispatch or handover controls', async t => {
-  const { page, requests } = await dashboard(t, 'ADMIN', '?new=1&cake=abc&protocol=1')
+  const { page, requests } = await dashboard(t, 'ADMIN', '?new=1&cake=abc&protocol=1&edit=0')
   assert.equal(await page.locator('form').count(), 0)
   assert.equal(requests.some(req => req.path.endsWith('/cakes')), false)
+  assert.equal(requests.some(req => req.path.endsWith('/edit')), false)
   assert.equal(await page.locator('#cozonac-dispatch').count(), 0)
   assert.match(await page.locator('#cozonac-orders-panel').innerText(), /4 comenzi.*4 cozonaci/)
   await page.getByText('Detalii comenzi').click()
@@ -116,6 +129,47 @@ test('lab uses the regular session for production and groups handovers by pickup
   ])
   assert.deepEqual(requests.find(req => req.path.endsWith('/deliver-batch'))?.body, { ids: ['0'] })
   assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
+})
+
+test('store edits its own order for another location and keeps the original associations', async t => {
+  const { page, requests } = await dashboard(t, 'STORE')
+  const schedule = page.locator('#cozonac-schedule-details')
+  await schedule.locator('summary').first().click()
+  await schedule.locator('summary').filter({ hasText: 'LABORATOR' }).click()
+  await schedule.getByText('10:00–11:00').first().click()
+  await schedule.locator('summary').filter({ hasText: 'Client 0' }).click()
+  assert.equal(await schedule.getByText('Editează comanda').count(), 1)
+  await schedule.getByText('Editează comanda').click()
+  await page.getByText('Editează comanda #1C').waitFor()
+  assert.equal(await page.getByLabel('Numele persoanei').inputValue(), 'Ioana')
+  assert.equal(await page.getByLabel('Numele clientului').inputValue(), 'Ana')
+  assert.equal(await page.getByRole('checkbox', { name: 'Protocol' }).count(), 0)
+  await page.getByLabel('Numele clientului').fill('Maria')
+  await page.getByRole('button', { name: /Nucă/ }).click()
+  await page.getByRole('button', { name: '3 bucăți' }).click()
+  await page.getByText('Salvează modificările').click()
+  await page.getByText(/Comanda #1C a fost actualizată/).waitFor()
+  const edits = requests.filter(req => req.method !== 'GET')
+  assert.equal(edits.length, 1)
+  assert.equal(edits[0].method, 'PATCH')
+  assert.match(edits[0].path, /\/orders\/0$/)
+  const { body } = edits[0]
+  assert.equal(body.clientName, 'Maria')
+  assert.equal(body.cakeOrderId, 'cake')
+  assert.equal(body.advance, 12.5)
+  assert.equal(body.updatedAt, '2026-12-17T10:00:00.000Z')
+  assert.equal(body.requestId, undefined)
+  assert.equal(body.protocol, undefined)
+  assert.deepEqual(body.items, [{ key: 'nuca', quantity: 3 }, { name: 'Măr', size: 'small', quantity: 2 }])
+})
+
+test('laboratory can correct a completed order without changing its stock or destination', async t => {
+  const { page } = await dashboard(t, 'LABORATORY', '?edit=3')
+  await page.getByText('Editează comanda #4C').waitFor()
+  assert.ok(await page.getByRole('button', { name: /Nucă/ }).isDisabled())
+  assert.ok(await page.getByLabel('Data predării').isDisabled())
+  assert.ok(await page.getByLabel('Numele clientului').isEditable())
+  assert.ok(await page.getByRole('checkbox', { name: 'Protocol' }).isEnabled())
 })
 
 test('stores can select the lab for pickup without gaining protocol access', async t => {

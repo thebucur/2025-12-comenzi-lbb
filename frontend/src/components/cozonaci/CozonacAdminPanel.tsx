@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import axios from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
 import type { CozonacAdminPanelProps, CozonacItem, CozonacOrder } from './types'
@@ -259,6 +259,8 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
               <ShippingStatus order={order} />
               {order.deliveredAt && !order.sentAt && <span className={`${pill} bg-amber-100 text-amber-950`}>Predată · de trimis</span>}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
+              {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
+                to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>}
             </div>
             {!order.sentAt && <label className="flex min-h-11 items-center gap-2 text-secondary/80">
               <input type="checkbox" className="size-4 accent-purple-700" disabled={busy} checked={Boolean(order.preparedAt)}

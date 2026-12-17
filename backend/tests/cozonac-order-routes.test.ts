@@ -13,13 +13,13 @@ const pickup = {
 }
 
 test('only the laboratory can manage protocol orders, with batch validation and replay', async t => {
-  type StoredOrder = typeof pickup & { id: string; createdById: string; number: number; protocol: boolean }
+  type StoredOrder = typeof pickup & { id: string; createdById: string; number: number; protocol: boolean; updatedAt: Date }
   const rows = new Map<string, StoredOrder>()
   let lastNumber = 0
   const tx = {
     $queryRaw: async () => [],
     location: cozonacLocations,
-    order: { findMany: async () => [] },
+    order: { findMany: async () => [], findFirst: async () => null },
     cozonacCounter: { upsert: async ({ update }: { update: { lastNumber: { increment: number } } }) => {
       lastNumber += update.lastNumber.increment
       return { lastNumber }
@@ -27,15 +27,17 @@ test('only the laboratory can manage protocol orders, with batch validation and 
     cozonacOrder: {
       findMany: async ({ where }: { where: { requestId: { in: string[] } } }) =>
         [...rows.values()].filter(row => where.requestId.in.includes(row.requestId)),
-      createManyAndReturn: async ({ data }: { data: Omit<StoredOrder, 'id'>[] }) => data.map(order => {
-        const row = { ...order, id: `order-${order.number}` }
+      createManyAndReturn: async ({ data }: { data: Omit<StoredOrder, 'id' | 'updatedAt'>[] }) => data.map(order => {
+        const row = { ...order, id: `order-${order.number}`, updatedAt: new Date(1) }
         rows.set(row.requestId, row)
         return row
       }),
       findUnique: async ({ where }: { where: { id: string } }) => [...rows.values()].find(row => row.id === where.id),
-      update: async ({ where, data }: { where: { id: string }; data: { protocol: boolean } }) => {
+      update: async ({ where, data }: { where: { id: string; updatedAt?: Date }; data: Partial<StoredOrder> }) => {
         const row = [...rows.values()].find(candidate => candidate.id === where.id)!
-        row.protocol = data.protocol
+        if (where.updatedAt) assert.deepEqual(where.updatedAt, row.updatedAt)
+        Object.assign(row, Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)),
+          { updatedAt: new Date(row.updatedAt.getTime() + 1) })
         return row
       },
     },
@@ -48,6 +50,7 @@ test('only the laboratory can manage protocol orders, with batch validation and 
     $connect: async () => {}, $disconnect: async () => {},
     $transaction: async (run: (transaction: typeof tx) => Promise<unknown>) => run(tx),
     cozonacOrder: {
+      findUnique: tx.cozonacOrder.findUnique,
       findMany: async ({ where, take, select }: { where: { createdById: string; number?: { lt: number } }; take: number; select?: Record<string, boolean> }) =>
         [...rows.values()].filter(row => row.createdById === where.createdById && row.number < (where.number?.lt ?? Infinity))
           .sort((a, b) => b.number - a.number).slice(0, take)
@@ -146,6 +149,57 @@ test('only the laboratory can manage protocol orders, with batch validation and 
   assert.equal(foreign.json().savedOrder, undefined)
   assert.equal(lastNumber, 3)
   assert.equal(staffOrder.json().locationName, 'CARAIMAN')
+  await t.test('only author and laboratory edit, preserving identity, stock and creation retries', async () => {
+    const url = '/orders/order-3'
+    const read = (user: string) => request(url + '/edit', undefined, user, 'GET')
+    const patch = (body: object, user = 'staff') => request(url, body, user, 'PATCH')
+    const existing = (await read('staff')).json()
+    assert.equal(existing.requestId, undefined)
+    assert.equal(existing.createdById, undefined)
+    assert.equal(existing.requestHash, undefined)
+    const { updatedAt } = existing
+    for (const user of ['shop', 'colleague', 'admin']) {
+      const expected = user === 'admin' ? 403 : 404
+      assert.equal((await read(user)).status, expected)
+      assert.equal((await patch({ updatedAt, clientName: 'Alt nume' }, user)).status, expected)
+    }
+    assert.equal((await patch({ updatedAt, protocol: true })).status, 403)
+    assert.equal((await patch({ updatedAt, cakeOrderId: 'private' })).status, 400)
+    assert.equal((await patch({ updatedAt, locationId: 'unknown' })).status, 400)
+    assert.equal((await patch({ updatedAt, items: [] })).status, 400)
+    const row = rows.get(retry.requestId)!
+    Object.assign(row, { preparedAt: new Date(1) })
+    const result = await patch({ updatedAt, number: 44, createdById: 'cashier', requestId: 'new', sentAt: new Date(),
+      items: [{ key: 'fistic', quantity: 3 }], clientName: 'Ioana', locationId: 'lab' })
+    assert.equal(result.status, 200)
+    assert.equal(result.json().number, 3)
+    assert.equal(result.json().locationName, 'LABORATOR')
+    assert.equal(result.json().preparedAt, null)
+    assert.ok(!result.json().sentAt)
+    assert.equal(row.createdById, cozonacUser('staff').id)
+    assert.equal(row.requestId, retry.requestId)
+    assert.equal((await patch({ updatedAt, notes: 'stale' }, 'laboratory')).status, 409)
+    const fresh = (await read('laboratory')).json()
+    const lab = await patch({ updatedAt: fresh.updatedAt, protocol: true, advance: 45 }, 'laboratory')
+    assert.equal(lab.status, 200)
+    assert.equal(lab.json().advance, 45)
+    const replay = await request('/orders', retry, 'staff')
+    assert.equal(replay.status, 200)
+    assert.equal(replay.json().items[0].quantity, 3)
+    assert.equal(replay.json().clientName, 'Ioana')
+    assert.equal(lastNumber, 3)
+    for (const field of ['sentAt', 'deliveredAt']) {
+      Object.assign(row, { [field]: new Date() })
+      const version = (await read('staff')).json().updatedAt
+      assert.equal((await patch({ updatedAt: version, items: pickup.items }, 'laboratory')).status, 409)
+      assert.equal((await patch({ updatedAt: version, locationId: 'shop' })).status, 409)
+      const correction = await patch({ updatedAt: version, notes: 'Corecție' })
+      assert.equal(correction.status, 200)
+      assert.equal(correction.json().protocol, true)
+      assert.ok(correction.json()[field])
+      Object.assign(row, { [field]: null })
+    }
+  })
   for (const account of ['staff', 'laboratory']) {
     const direct = await request('/orders', { ...retry, requestId: 'direct-' + account, locationId: 'lab' }, account)
     assert.equal(direct.status, 201)

@@ -7,7 +7,7 @@ import { getTodayString } from '../../utils/date'
 import { isValidPhoneDigits } from '../../utils/phone'
 import OrderTimeFields, { halfHourMinutes, normalizeOrderTime } from '../OrderTimeFields'
 import { OrderMethodCards, OrderPickupCards } from '../OrderReceivingCards'
-import type { CozonacBootstrap, CozonacCake, CozonacMethod, CozonacOrder } from './types'
+import type { CozonacBootstrap, CozonacCake, CozonacMethod, CozonacOrder, EditableCozonacOrder } from './types'
 
 type Props = {
   data: CozonacBootstrap
@@ -36,28 +36,51 @@ function cakeFields(cake: CozonacCake, data: CozonacBootstrap) {
   }
 }
 
-export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Props) {
+export function CozonacOrderEditor({ id, ...props }: Props & { id: string }) {
+  const [order, setOrder] = useState<EditableCozonacOrder>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    const request = new AbortController()
+    void api.get<EditableCozonacOrder>(`/cozonaci/orders/${encodeURIComponent(id)}/edit`, {
+      ...orderEditAuthorization(), signal: request.signal,
+    }).then(({ data }) => {
+      if (!request.signal.aborted) setOrder(data)
+    }).catch(reason => {
+      if (!request.signal.aborted) setError(cozonacError(reason, 'Nu am putut încărca această comandă.'))
+    })
+    return () => request.abort()
+  }, [id])
+  if (order) return <CozonacOrderForm {...props} editing={order} />
+  return <section className="space-y-3">
+    {error ? <p role="alert" className="text-red-800">{error}</p> : <p role="status">Se încarcă comanda…</p>}
+    <button type="button" className={secondaryButton} onClick={props.onCancel}>Anulează</button>
+  </section>
+}
+
+export default function CozonacOrderForm({ data, cake, editing, onCancel, onSaved }: Props & { editing?: EditableCozonacOrder }) {
   const laboratory = data.role === 'LABORATORY'
+  const locked = !!(editing?.sentAt || editing?.dispatchId || editing?.deliveredAt || editing?.printedAt)
   const [draft, setDraft] = useState(() => ({
-    locationId: data.ownLocationId ?? '',
-    method: (laboratory ? 'delivery' : 'pickup') as CozonacMethod,
-    address: '',
-    clientName: '',
-    phone: '',
-    pickupDay: '',
-    pickupTime: '',
-    notes: '',
-    staffName: '',
-    advance: '',
+    locationId: editing?.locationId ?? data.ownLocationId ?? '',
+    method: editing?.method ?? (laboratory ? 'delivery' : 'pickup') as CozonacMethod,
+    address: editing?.address ?? '',
+    clientName: editing?.clientName ?? '',
+    phone: editing?.phone ?? '',
+    pickupDay: editing?.pickupDay ?? '',
+    pickupTime: editing?.pickupTime ?? '',
+    notes: editing?.notes ?? '',
+    staffName: editing?.staffName ?? '',
+    advance: editing?.advance?.toString() ?? '',
     ...(cake ? cakeFields(cake, data) : {}),
   }))
   const [requestId] = useState(createRequestId)
   const [conflict, setConflict] = useState<SavedOrder>()
-  const [protocol, setProtocol] = useState(false)
-  const [manualStaff, setManualStaff] = useState(false)
+  const [protocol, setProtocol] = useState(editing?.protocol ?? false)
+  const [manualStaff, setManualStaff] = useState(!!editing?.staffName && !data.staffNames?.includes(editing.staffName))
   const isSameDay = draft.pickupDay === getTodayString()
-  const phoneOptional = laboratory && protocol && draft.method === 'pickup'
-  const [quantities, setQuantities] = useState<Record<string, string>>({})
+  const phoneOptional = protocol && draft.method === 'pickup'
+  const [quantities, setQuantities] = useState<Record<string, string>>(() =>
+    Object.fromEntries((editing?.items ?? []).map(item => [item.key, String(item.quantity)])))
   const [activeProductKey, setActiveProductKey] = useState('')
   const quantityPanel = useRef<HTMLDivElement>(null)
   const activeProduct = data.catalog.find(product => product.key === activeProductKey)
@@ -71,9 +94,13 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
     products[fisticIndex] = products[sugarFreeIndex]
     products[sugarFreeIndex] = fistic
   }
-  const [customProducts, setCustomProducts] = useState<Array<{ id: number; name: string; quantity: string }>>([])
-  const customId = useRef(0)
-  const [linked, setLinked] = useState<CozonacCake | null>(cake ?? null)
+  const [customProducts, setCustomProducts] = useState(() => (editing?.items ?? [])
+    .filter(item => !data.catalog.some(product => product.key === item.key))
+    .map(({ name, size, quantity }, id) => ({ id, name, size, quantity: String(quantity) })))
+  const customId = useRef(customProducts.length)
+  const [linked, setLinked] = useState<Pick<CozonacCake, 'id' | 'orderNumber'> | null>(
+    editing?.cakeOrderId && editing.cakeOrderNumber != null
+      ? { id: editing.cakeOrderId, orderNumber: editing.cakeOrderNumber } : cake ?? null)
   const [matches, setMatches] = useState<CozonacCake[] | null>(null)
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState('')
@@ -139,15 +166,15 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
   }, [])
 
   useEffect(() => {
-    if (linked || !isValidPhoneDigits(draft.phone)) return
+    if (editing || linked || !isValidPhoneDigits(draft.phone)) return
     const timer = window.setTimeout(() => { void searchCakes(draft.phone.trim(), '', true) }, 450)
     return () => window.clearTimeout(timer)
-  }, [draft.phone, linked, searchCakes])
+  }, [draft.phone, editing, linked, searchCakes])
 
   function linkCake(value: CozonacCake) {
     setLinked(value)
     setMatches(null)
-    setDraft(current => ({ ...current, ...cakeFields(value, data) }))
+    if (!editing) setDraft(current => ({ ...current, ...cakeFields(value, data) }))
   }
 
   async function submit(event: FormEvent) {
@@ -158,7 +185,7 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
       const quantity = Number(quantities[key] ?? 0)
       return quantity > 0 ? [{ key, quantity }] : []
     })
-    const manualItems = customProducts.map(({ name, quantity }) => ({ name: name.trim(), size: 'large', quantity: Number(quantity) }))
+    const manualItems = customProducts.map(({ name, size, quantity }) => ({ name: name.trim(), size, quantity: Number(quantity) }))
     const items = [...catalogItems, ...manualItems]
     if (!items.length) {
       setError('Adaugă cel puțin un cozonac la comandă.')
@@ -176,13 +203,13 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
       setError('Completează telefonul.')
       return
     }
-    if (draft.method === 'pickup' && !pickupLocations.some(location => location.id === draft.locationId)) {
+    if (draft.method === 'pickup' && draft.locationId !== editing?.locationId && !pickupLocations.some(location => location.id === draft.locationId)) {
       setError('Alege locația pentru ridicare.')
       return
     }
     setSaving(true)
     try {
-      const { data: order } = await api.post<CozonacOrder>('/cozonaci/orders', {
+      const payload = {
         ...draft,
         locationId: draft.method === 'delivery' ? labLocationId : draft.locationId,
         clientName: draft.clientName.trim(),
@@ -193,9 +220,12 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
         advance: draft.advance === '' ? null : Number(draft.advance),
         ...(laboratory ? { protocol } : {}),
         cakeOrderId: linked?.id ?? null,
-        requestId,
         items,
-      }, orderEditAuthorization())
+      }
+      const { data: order } = editing
+        ? await api.patch<CozonacOrder>(`/cozonaci/orders/${encodeURIComponent(editing.id)}`,
+          { ...payload, updatedAt: editing.updatedAt }, orderEditAuthorization())
+        : await api.post<CozonacOrder>('/cozonaci/orders', { ...payload, requestId }, orderEditAuthorization())
       onSaved(order)
     } catch (reason) {
       setConflict(conflictingOrder(reason))
@@ -211,23 +241,28 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
 
   return (
     <section className="mx-auto max-w-6xl">
-      <h2 ref={title} tabIndex={-1} className="mb-8 text-center text-3xl font-bold text-gradient focus:outline-none sm:mb-12 sm:text-4xl">Comandă nouă de cozonaci</h2>
+      <h2 ref={title} tabIndex={-1} className="mb-8 text-center text-3xl font-bold text-gradient focus:outline-none sm:mb-12 sm:text-4xl">
+        {editing ? `Editează comanda #${editing.number}C` : 'Comandă nouă de cozonaci'}
+      </h2>
       <form className="space-y-6 sm:space-y-8" onSubmit={submit}>
+        {locked ? <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">Comanda a fost expediată sau predată. Produsele și datele de predare sunt blocate.</p>
+          : editing?.preparedAt && <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">Dacă schimbi produsele, metoda, locația, data sau ora, comanda trebuie marcată din nou ca pregătită.</p>}
         <fieldset disabled={saving || !!conflict} className="min-w-0 space-y-6 sm:space-y-8">
-          <OrderMethodCards value={draft.method} onChange={method => setField('method', method)} />
+          <fieldset disabled={locked} className="min-w-0 space-y-6 sm:space-y-8 disabled:opacity-70">
+            <OrderMethodCards value={draft.method} onChange={method => setField('method', method)} />
 
-          {draft.method === 'pickup' ? (
-            <OrderPickupCards locations={pickupLocations} value={draft.locationId} onChange={location => setField('locationId', location)}>
-              {pickupLocations.length === 0 && <p className="mt-4 text-sm text-secondary/80">Nu sunt locații disponibile pentru ridicare.</p>}
-            </OrderPickupCards>
-          ) : (
-            <div className="card-neumorphic">
-              <label className="mb-6 block text-xl font-bold text-secondary" htmlFor="cozonac-address"><span aria-hidden="true">📍 </span>Adresa de livrare</label>
-              <textarea id="cozonac-address" required maxLength={500} className={`${fieldClass} min-h-[120px]`} rows={4}
-                autoComplete="street-address" value={draft.address} onChange={event => setField('address', event.target.value)} />
-            </div>
-          )}
-
+            {draft.method === 'pickup' ? (
+              <OrderPickupCards locations={pickupLocations} value={draft.locationId} onChange={location => setField('locationId', location)}>
+                {pickupLocations.length === 0 && <p className="mt-4 text-sm text-secondary/80">Nu sunt locații disponibile pentru ridicare.</p>}
+              </OrderPickupCards>
+            ) : (
+              <div className="card-neumorphic">
+                <label className="mb-6 block text-xl font-bold text-secondary" htmlFor="cozonac-address"><span aria-hidden="true">📍 </span>Adresa de livrare</label>
+                <textarea id="cozonac-address" required maxLength={500} className={`${fieldClass} min-h-[120px]`} rows={4}
+                  autoComplete="street-address" value={draft.address} onChange={event => setField('address', event.target.value)} />
+              </div>
+            )}
+          </fieldset>
           <fieldset className="card-neumorphic min-w-0" aria-label="Preluată de">
             <h3 className="mb-6 text-xl font-bold text-secondary"><span aria-hidden="true">👤 </span>Preluată de</h3>
             <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
@@ -287,7 +322,7 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
               )}
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <fieldset disabled={locked} className="grid min-w-0 gap-4 sm:grid-cols-2 disabled:opacity-70">
               <label className="min-w-0 font-bold">Data predării
                 <input required type="date" className={fieldClass} value={draft.pickupDay}
                   aria-describedby={isSameDay ? 'cozonac-same-day-warning' : undefined}
@@ -299,7 +334,7 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
                 className="rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-950 sm:col-span-2">
                 Comanda este pentru astăzi. Verifică disponibilitatea în laborator.
               </p>}
-            </div>
+            </fieldset>
             <label className="block font-bold"><span aria-hidden="true">💰 </span>Avans (opțional)
               <input type="number" inputMode="decimal" min="0" step="0.01" placeholder="0.00 RON" className={fieldClass}
                 value={draft.advance} onChange={event => setField('advance', event.target.value)} />
@@ -312,7 +347,7 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
             )}
           </section>
 
-          <fieldset className="card-neumorphic min-w-0" aria-label="Sortimente">
+          <fieldset disabled={locked} className="card-neumorphic min-w-0 disabled:opacity-70" aria-label="Sortimente">
             <h3 className="mb-6 text-xl font-bold text-secondary">Sortimente</h3>
             <div className="grid grid-cols-2 gap-4 md:grid-cols-3">
               {products.map(product => {
@@ -360,7 +395,7 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
             ))}
             <button type="button" className={`${secondaryButton} mt-3`} disabled={customProducts.length + data.catalog.length >= 100} onClick={() => {
               const id = customId.current++
-              setCustomProducts(current => [...current, { id, name: '', quantity: '1' }])
+              setCustomProducts(current => [...current, { id, name: '', size: 'large', quantity: '1' }])
             }}>Adaugă sortiment manual</button>
           </fieldset>
           <section className="card-neumorphic">
@@ -373,7 +408,7 @@ export default function CozonacOrderForm({ data, cake, onCancel, onSaved }: Prop
         {conflict && <SavedOrderNotice order={conflict.savedOrder} onKeep={() => onSaved(conflict.savedOrder)} />}
         <div className="flex flex-wrap justify-between gap-3">
           <button type="button" className="btn-neumorphic rounded-2xl px-6 py-3 font-bold text-secondary md:px-8 md:py-4 md:text-lg" disabled={saving} onClick={onCancel}>Anulează</button>
-          <button type="submit" className="btn-active rounded-2xl px-6 py-3 font-bold disabled:opacity-50 md:px-8 md:py-4 md:text-lg" disabled={saving || !!conflict}>{saving ? 'Se salvează…' : 'Salvează comanda'}</button>
+          <button type="submit" className="btn-active rounded-2xl px-6 py-3 font-bold disabled:opacity-50 md:px-8 md:py-4 md:text-lg" disabled={saving || !!conflict}>{saving ? 'Se salvează…' : editing ? 'Salvează modificările' : 'Salvează comanda'}</button>
         </div>
       </form>
     </section>

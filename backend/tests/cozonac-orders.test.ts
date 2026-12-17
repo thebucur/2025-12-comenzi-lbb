@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  COZONAC_CATALOG,
   getCakePhoneMatches,
   getOrdinaryDeliveries,
   parseBulkCozonacOrders,
@@ -93,6 +94,18 @@ test('fixed product submissions can use the catalog key and quantity alone', () 
   assert.deepEqual(parseCozonacItems([{ key: 'fistic', quantity: 3 }]), [
     { key: 'fistic', name: 'Fistic', size: 'small', quantity: 3 },
   ])
+})
+
+test('Babka uses the existing manual stock key in normal and protocol orders', () => {
+  const babka = COZONAC_CATALOG.find(product => product.name === 'Babka')
+  assert.ok(babka)
+  const items = [{ key: babka.key, quantity: 2 }, { name: ' BABKA ', size: babka.size, quantity: 1 }]
+  assert.equal(babka.key, `custom:${babka.size}:babka`)
+  assert.deepEqual(parseCozonacOrder({ ...validOrder, items }).items, [{ ...babka, quantity: 3 }])
+  assert.deepEqual(parseBulkCozonacOrders({ orders: [{ ...validOrder, items }] })[0].items, [{ ...babka, quantity: 3 }])
+  const otherSize = babka.size === 'large' ? 'small' : 'large'
+  const other = { key: `custom:${otherSize}:babka`, name: 'Babka', size: otherSize, quantity: 1 }
+  assert.deepEqual(parseCozonacItems([other]), [other])
 })
 
 test('cake phone matching finds legacy numbers and omits partial numbers', () => {

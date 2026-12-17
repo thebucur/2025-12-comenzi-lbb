@@ -27,7 +27,10 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
     cozonacMovement: { findMany: async () => [{ id: 'never-load-history' }] },
     cozonacOrder: {
       aggregate: async () => ({ _count: 1, _max: { updatedAt: new Date(version) } }),
-      findMany: async (query: any) => { reads.push(query); return [] },
+      findMany: async (query: any) => {
+        reads.push(query)
+        return ['shop', 'colleague'].map(user => ({ createdById: cozonacUser(user).id, locationId: 'shop' }))
+      },
     },
     cozonacDispatch: {
       findFirst: async ({ where }: any) => archived.find(row => row.id === where.id),
@@ -102,6 +105,10 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   assert.equal(admin.body.role, 'ADMIN')
   assert.equal(admin.body.ownLocationId, 'lab')
   assert.equal(admin.body.admin, true)
+  assert.deepEqual(first.body.orders.map((o: any) => o.canEdit), [true, true])
+  assert.deepEqual(shop.body.orders.map((o: any) => o.canEdit), [true, false])
+  assert.deepEqual(admin.body.orders.map((o: any) => o.canEdit), [false, false])
+  assert.equal(first.body.orders[0].createdById, undefined)
   assert.deepEqual(admin.body.balances, [])
 
   const archive = '/reports/archive?type=delivery-sheet'

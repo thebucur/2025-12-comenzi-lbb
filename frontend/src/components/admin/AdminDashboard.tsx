@@ -1596,7 +1596,7 @@ function AdminDashboard() {
             {/* Loading Overlay */}
             {(isDownloading || isDeleting) && (
               <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50">
-                <div className="glass-card p-8 animate-float">
+                <div className="modal-panel glass-card p-8 animate-float">
                   <div className="text-center">
                     <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-gradient-to-r from-accent-purple to-accent-pink shadow-glow-purple mb-4 animate-float">
                       <svg className="animate-spin h-10 w-10 text-white" fill="none" viewBox="0 0 24 24">
@@ -1821,7 +1821,7 @@ function AdminDashboard() {
             {/* Staff Names Edit Modal */}
             {editingStaffUserId && (
               <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                <div className="glass-card max-w-md w-full p-8 animate-float">
+                <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
                   <h3 className="text-2xl font-bold text-gradient mb-6">Editează utilizatorii locali</h3>
                   <p className="text-secondary/70 text-sm mb-4">Numele care apar ca opțiuni la „Preia comanda” pentru acest utilizator</p>
                   <div className="space-y-3 mb-6 max-h-60 overflow-y-auto">
@@ -2065,7 +2065,7 @@ function AdminDashboard() {
         {/* User Modal */}
         {showUserModal && (
           <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="glass-card max-w-md w-full p-8 animate-float">
+            <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
               <h3 className="text-3xl font-bold text-gradient mb-6">
                 {!editingUser ? 'Adaugă cofetărie' : editingStore ? 'Editează cofetăria' : 'Schimbă parola'}
               </h3>
@@ -2132,7 +2132,7 @@ function AdminDashboard() {
         {/* Delete Confirmation Modal */}
         {showDeleteConfirm && (
           <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="glass-card max-w-md w-full p-8 animate-float">
+            <div className="modal-panel glass-card max-w-md w-full p-8 animate-float">
               <div className="text-center mb-6">
                 <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-red-500/20 mb-4">
                   <svg className="w-10 h-10 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">

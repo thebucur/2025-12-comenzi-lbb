@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import type { CozonacOrder } from './types'
@@ -68,6 +69,8 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
           {order.cakeOrderNumber != null && <p>Tort asociat #{order.cakeOrderNumber}</p>}
           {order.notes && <p className="whitespace-pre-wrap break-words">{order.notes}</p>}
           <p>{order.deliveredAt ? 'Predată' : order.sentAt ? 'Trimisă' : order.preparedAt ? 'Pregătită' : 'Înregistrată'}</p>
+          <Link className="inline-flex min-h-11 items-center font-bold text-purple-800 underline"
+            to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>
         </div>
       </details>
     ))}

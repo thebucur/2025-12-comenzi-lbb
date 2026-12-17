@@ -3,7 +3,7 @@ import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
-import CozonacOrderForm from './CozonacOrderForm'
+import CozonacOrderForm, { CozonacOrderEditor } from './CozonacOrderForm'
 import CozonacItems from './CozonacItems'
 import { cozonacError, useCozonacBootstrap, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
@@ -264,6 +264,9 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
         {order.staffName && <p>Preluată de <strong>{order.staffName}</strong></p>}
         {order.advance != null && <p>Avans <strong>{new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'RON' }).format(order.advance)}</strong></p>}
         <p className="text-sm">Comanda completă <CozonacItems items={order.items} /></p>
+        {role !== 'ADMIN' && order.canEdit && (
+          <Link className={`${secondaryButton} inline-flex items-center`} to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>
+        )}
         {opened && order.cakeOrderId && <OrderAssociations key={order.cakeOrderId} order={order} admin={role === 'ADMIN'} />}
         {laboratory && (
           <div className="flex flex-wrap items-center gap-2">
@@ -389,10 +392,11 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const store = role === 'STORE'
   const central = admin || laboratory
   const operator = laboratory || store
-  const cakeId = operator ? params.get('cake') : null
-  const newOrder = operator && (params.get('new') === '1' || !!cakeId)
-  const quickProtocol = laboratory && params.get('protocol') === '1' && !newOrder
-  const showDispatch = laboratory && !newOrder && !quickProtocol && hash === '#cozonac-dispatch'
+  const editId = operator ? params.get('edit') : null
+  const cakeId = operator && !editId ? params.get('cake') : null
+  const formOpen = operator && (params.get('new') === '1' || !!cakeId || !!editId)
+  const quickProtocol = laboratory && params.get('protocol') === '1' && !formOpen
+  const showDispatch = laboratory && !formOpen && !quickProtocol && hash === '#cozonac-dispatch'
 
   useEffect(() => {
     if (!showDispatch) return
@@ -435,6 +439,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   function formMode(open: boolean) {
     const updated = new URLSearchParams(params)
     updated.delete('cake')
+    updated.delete('edit')
     if (open) updated.set('new', '1')
     else updated.delete('new')
     setParams(updated, { replace: true })
@@ -442,7 +447,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   }
 
   function saved(order: CozonacOrder) {
-    setStatus(`Comanda #${order.number}C a fost salvată.`)
+    setStatus(`Comanda #${order.number}C a fost ${editId ? 'actualizată' : 'salvată'}.`)
     setStaffView('orders')
     if (!from || !to || order.pickupDay < from || order.pickupDay > to) {
       showPeriod(order.pickupDay)
@@ -471,10 +476,10 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
         <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">Cozonaci</h1>
         <div className="flex flex-wrap gap-2">
           <Link className={`${secondaryButton} inline-flex items-center`} to="/">Înapoi la comenzi</Link>
-          {laboratory && !newOrder && !quickProtocol && (
+          {laboratory && !formOpen && !quickProtocol && (
             <Link className={`${secondaryButton} inline-flex items-center`} to="/cozonaci?protocol=1">Comenzi protocol rapide</Link>
           )}
-          {operator && !newOrder && !quickProtocol && (
+          {operator && !formOpen && !quickProtocol && (
             <button ref={createButton} type="button" className={primaryButton} onClick={() => {
               setStatus('')
               formMode(true)
@@ -482,7 +487,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           )}
         </div>
       </header>}
-      {status && <p className="rounded-xl bg-green-50 p-3 text-sm font-semibold text-green-800" role="status">
+      {status && !formOpen && <p className="rounded-xl bg-green-50 p-3 text-sm font-semibold text-green-800" role="status">
         {status}{!admin && <> <Link to="/my-orders#istoric-cozonaci" className="underline">Vezi istoricul comenzilor</Link></>}
       </p>}
       {error && (
@@ -497,7 +502,8 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
         updated.delete('protocol')
         setParams(updated, { replace: true })
       }} />}
-      {data && newOrder && (
+      {data && editId && <CozonacOrderEditor key={editId} id={editId} data={data} onCancel={() => formMode(false)} onSaved={saved} />}
+      {data && formOpen && !editId && (
         linked?.error ? (
           <div className="card-neumorphic space-y-3 p-4 sm:p-6">
             <p className="font-semibold text-red-800" role="alert">{linked.error}</p>
@@ -526,7 +532,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
         )
       )}
 
-      {data && !newOrder && !quickProtocol && (
+      {data && !formOpen && !quickProtocol && (
         <>
           {operator && <>
             <nav className="grid grid-cols-2 gap-2 sm:flex" aria-label="Secțiuni cozonaci">
@@ -638,7 +644,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </section>
         </>
       )}
-      {central && data && <div hidden={newOrder || quickProtocol || invalidRange || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} from={from} to={to} locationId={locationId} /></div>}
+      {central && data && <div hidden={formOpen || quickProtocol || invalidRange || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} from={from} to={to} locationId={locationId} /></div>}
     </Surface>
   )
 }

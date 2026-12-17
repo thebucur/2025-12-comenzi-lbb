@@ -561,10 +561,10 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
 
         {/* Edit order modal - aligned with site modals, no horizontal scroll */}
         {showEditModal && (
-          <div role="dialog" aria-modal="true" aria-labelledby="edit-order-heading" className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto overflow-x-hidden">
-            <div className="glass-card w-full max-w-lg my-8 p-8 overflow-hidden flex flex-col max-h-[90vh]">
+          <div role="dialog" aria-modal="true" aria-labelledby="edit-order-heading" className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+            <div className="modal-panel glass-card w-full max-w-lg p-4 sm:p-8 lg:flex lg:flex-col">
               <h3 id="edit-order-heading" className="text-2xl font-bold text-gradient mb-6 shrink-0">Editează comanda</h3>
-              <div className="space-y-6 overflow-y-auto overflow-x-hidden min-w-0 pr-1">
+              <div className="space-y-6 lg:overflow-y-auto min-w-0 pr-1">
                 <div>
                   <h4 className="text-lg font-bold text-secondary mb-3">📦 Detalii comandă</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
@@ -852,7 +852,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                 </div>
               </div>
               {editError && <p role="alert" className="mt-4 shrink-0 text-sm text-red-700">{editError}</p>}
-              <div className="flex gap-4 mt-6 shrink-0">
+              <div className="flex flex-wrap gap-4 mt-6 shrink-0">
                 <button
                   onClick={handleSaveEdit}
                   disabled={saving}

@@ -1040,8 +1040,7 @@ function InventoryTST() {
               paddingBottom: `calc(0.75rem + env(safe-area-inset-bottom, 0))`,
               width: '100%',
               boxSizing: 'border-box',
-              pointerEvents: 'auto',
-              touchAction: 'none'
+              pointerEvents: 'auto'
             }}
           >
             <div 

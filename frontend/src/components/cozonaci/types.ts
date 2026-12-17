@@ -15,6 +15,7 @@ export type CozonacItem = CozonacProduct & { quantity: number }
 
 export type CozonacOrder = {
   id: string
+  canEdit?: boolean
   number: number
   locationId: string
   locationName: string
@@ -38,6 +39,8 @@ export type CozonacOrder = {
   deliveredAt: string | null
   dispatchId: string | null
 }
+
+export type EditableCozonacOrder = CozonacOrder & { updatedAt: string }
 
 export type CozonacBalance = CozonacItem & {
   locationId: string
