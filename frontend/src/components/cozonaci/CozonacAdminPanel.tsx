@@ -10,10 +10,10 @@ import {
 import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
 import { openPdf } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
+import CozonacItems from './CozonacItems'
 import { getTodayString } from '../../utils/date'
 
 const CozonacReports = lazy(() => import('./CozonacReports'))
-const formatItems = (items: CozonacItem[]) => items.map(item => `${item.quantity} × ${item.name}`).join(' · ')
 const count = (items: CozonacItem[]) => items.reduce((total, item) => total + item.quantity, 0)
 const title = (number: number) => `#${number}C`
 const pill = 'inline-flex shrink-0 rounded-full px-2.5 py-1 text-xs font-bold'
@@ -62,9 +62,11 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
     () => productionPlan(data.catalog, data.orders, data.balances), [data],
   )
   const today = getTodayString()
-  const { groups, hoursByDay, schedulesByLocation } = useMemo(
-    () => dispatchSchedule(admin ? [] : data.orders, locationId, today), [admin, data.orders, locationId, today],
-  )
+  const { groups, hoursByDay, schedulesByLocation, outsidePeriod } = useMemo(() => {
+    // The API also returns earlier handovers that still count towards production demand.
+    const orders = admin ? [] : data.orders.filter(order => order.pickupDay >= from && order.pickupDay <= to)
+    return { ...dispatchSchedule(orders, locationId, today), outsidePeriod: data.orders.length - orders.length }
+  }, [admin, data.orders, from, to, locationId, today])
   const freeSite = stores.find(site => site.id === freeDestination)
   const freeProduct = productsByKey.get(freeProductKey)
   const freeGroup: Group | undefined = freeSite ? { id: 'free', locationId: freeSite.id, locationName: freeSite.name, orders: [] } : undefined
@@ -215,11 +217,11 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
 
     return <div key={group.id} role="group" aria-label={`${direct ? 'Pregătire' : 'Expediere'} ${label}`} className="space-y-2 rounded-xl border border-secondary/15 bg-white px-3 py-2">
       <div className="flex flex-wrap items-center justify-between gap-x-4">
-        <button type="button" className="min-h-11 flex-1 text-left text-sm font-bold text-secondary" aria-expanded={expanded}
+        <button type="button" className="flex min-h-11 min-w-0 flex-[1_1_18rem] flex-wrap items-baseline gap-x-3 gap-y-1 py-1 text-left text-sm text-secondary" aria-expanded={expanded}
           aria-controls={detailsId} onClick={() => chooseGroup(group)}>
-          {label}
-          <span className="ml-2 font-normal">{formatItems(contents)}</span>
-          {byLocation && !direct && <span className="ml-2 text-xs text-secondary/80">{pending.length ? 'De trimis' : 'Toate trimise'}</span>}
+          <strong>{label}</strong>
+          {byLocation && !direct && <span className="text-xs font-semibold text-secondary/80">{pending.length ? 'De trimis' : 'Toate trimise'}</span>}
+          <CozonacItems items={contents} />
         </button>
         <div className="flex flex-wrap items-center gap-x-4">
           <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
@@ -252,7 +254,8 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-secondary/10 p-2 text-sm text-secondary">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <strong>{title(order.number)}</strong>
-              <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName} · {formatItems(order.items)}</span>
+              <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
+              <CozonacItems items={order.items} />
               <ShippingStatus order={order} />
               {order.deliveredAt && !order.sentAt && <span className={`${pill} bg-amber-100 text-amber-950`}>Predată · de trimis</span>}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
@@ -352,6 +355,9 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
         <p className="text-sm text-secondary/80">
           Pregătirea, expedierea și retragerea se fac pe loturi de cel mult {MAX_DISPATCH_ORDERS} de comenzi. Alege separat fiecare lot.
         </p>
+        {outsidePeriod > 0 && <p className="text-sm text-secondary/80">
+          Pentru comenzile predate din stoc în afara perioadei selectate, extinde intervalul din filtre.
+        </p>}
         {!hoursByDay.length && <p className="text-secondary">Nu sunt comenzi pentru filtrele alese.</p>}
         {dispatchView === 'hours' ? <div className="space-y-5">
           {hoursByDay.map(({ day, hours }) => <section key={day} aria-label={dateLabel(day)} className="space-y-2">
@@ -374,7 +380,7 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
                     <span className="max-w-full break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{quantity} {quantity === 1 ? 'cozonac' : 'cozonaci'} · toate locațiile</span>
                     {shippingStages.filter(stage => statuses.has(stage.key)).map(stage => <span key={stage.key} className={`${pill} ${stage.color}`}>{stage.label}</span>)}
                     {hour.orders.some(order => order.deliveredAt && !order.sentAt) && <span className={`${pill} bg-amber-100 text-amber-950`}>Predate · de trimis</span>}
-                    <span className="basis-full break-words pl-5 text-sm font-medium text-secondary/80">{formatItems(hour.totals)}</span>
+                    <span className="min-w-0 basis-full pl-5 text-sm font-medium text-secondary/80"><CozonacItems items={hour.totals} /></span>
                   </button>
                 </div>
                 <div hidden={!expanded} id={contentId} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
@@ -389,8 +395,8 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
             <section key={id} aria-label={site.name} className="space-y-3 rounded-xl border border-secondary/15 p-3">
               <div>
                 <h3 className="font-bold text-secondary">{site.name}</h3>
-                <p className="text-sm text-secondary/80">{site.pending.length
-                  ? `De trimis · ${formatItems(sumItems(site.pending.flatMap(order => order.items)))}`
+                <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-secondary/80">{site.pending.length
+                  ? <><span>De trimis</span><CozonacItems items={sumItems(site.pending.flatMap(order => order.items))} /></>
                   : 'Nicio expediere în așteptare'}</p>
               </div>
               {[...site.days].map(([day, shifts]) => <div key={day} className="space-y-2">

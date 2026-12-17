@@ -43,10 +43,13 @@ async function getConfiguredRecipientEmail(): Promise<string> {
 }
 
 router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
+  let temporaryPdf: string | undefined
   try {
     const { id } = req.params
     const { sendEmail: shouldSendEmail } = req.body || {}
-    const { filepath: pdfPath, orderNumber, splitDelivery } = await generatePDF(id)
+    const reprint = req.body?.reprint === true && shouldSendEmail === true
+    const { filepath: pdfPath, orderNumber, splitDelivery } = await generatePDF(id, { persistPath: !reprint })
+    if (reprint) temporaryPdf = pdfPath
 
     // Look up hasPastry to decide whether to send the email twice
     const order = await prisma.order.findUnique({
@@ -61,9 +64,11 @@ router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
     let emailError: string | undefined
 
     if (willSendEmail) {
+      let firstSent = false
       try {
         const ccEmail = await getDevCcEmail().catch(() => null)
         await sendOrderEmail(orderNumber, targetEmail, pdfPath, ccEmail ?? undefined)
+        firstSent = true
         // If the order also contains pastry, send a second print email so the
         // print shop produces an extra sheet specifically for patiserie.
         if (order?.hasPastry) {
@@ -81,7 +86,9 @@ router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
         }
         emailSent = true
       } catch {
-        emailError = 'Trimiterea e-mailului a eșuat. Verifică setările sau contactează administratorul.'
+        emailError = firstSent
+          ? 'Comanda a fost trimisă, dar foaia pentru patiserie nu a fost confirmată. Verifică înainte de a retrimite.'
+          : 'Trimiterea e-mailului a eșuat. Verifică setările sau contactează administratorul.'
       }
     } else if (shouldSendEmail === true) {
       emailError = 'Adresa destinatarului nu este configurată corect.'
@@ -96,6 +103,10 @@ router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
   } catch (error) {
     console.error('Error generating PDF:', error)
     res.status(500).json({ error: 'Failed to generate PDF' })
+  } finally {
+    if (temporaryPdf) fs.unlink(temporaryPdf, error => {
+      if (error) console.error('Error removing temporary reprint:', error)
+    })
   }
 })
 

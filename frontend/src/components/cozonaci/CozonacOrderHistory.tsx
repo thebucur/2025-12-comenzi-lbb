@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import type { CozonacOrder } from './types'
+import CozonacItems from './CozonacItems'
 
 type HistoryOrder = Pick<CozonacOrder, 'id' | 'number' | 'clientName' | 'pickupDay' | 'pickupTime' | 'method' |
   'address' | 'locationName' | 'items' | 'cakeOrderNumber' | 'notes' | 'deliveredAt' | 'sentAt' | 'preparedAt'>
@@ -63,7 +64,7 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
         </summary>
         <div className="mt-3 space-y-1.5 border-t border-secondary/10 pt-2 text-sm">
           <p>{order.method === 'delivery' ? `Livrare la adresă · ${order.address ?? order.locationName}` : `Ridicare · ${order.locationName}`}</p>
-          <p className="font-semibold">{order.items.map(item => `${item.quantity} × ${item.name}`).join(' · ')}</p>
+          <p className="font-semibold"><CozonacItems items={order.items} /></p>
           {order.cakeOrderNumber != null && <p>Tort asociat #{order.cakeOrderNumber}</p>}
           {order.notes && <p className="whitespace-pre-wrap break-words">{order.notes}</p>}
           <p>{order.deliveredAt ? 'Predată' : order.sentAt ? 'Trimisă' : order.preparedAt ? 'Pregătită' : 'Înregistrată'}</p>

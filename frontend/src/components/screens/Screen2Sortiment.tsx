@@ -6,7 +6,7 @@ import { useInstallationConfig } from '../../hooks/useInstallationConfig'
 import PhotoUploader from '../PhotoUploader'
 import { cancelPhotoSessions } from '../../services/photoUpload'
 import CakeExclusionFields from '../CakeExclusionFields'
-import { ALT_CAKE_TYPE, cakeFloorOptions, isTieredCakeWeight } from '../../utils/cakeOrder'
+import { ALT_CAKE_TYPE, cakeFloorLabel, cakeFloorOptions, isTieredCakeWeight } from '../../utils/cakeOrder'
 
 // Default values (fallback if config not available)
 const defaultCakeTypes: CakeType[] = [
@@ -289,7 +289,7 @@ function Screen2Sortiment() {
                           cake.floors === floor ? 'btn-active scale-105' : 'btn-neumorphic hover:scale-102'
                         }`}
                       >
-                        {floor} ETAJE
+                        {cakeFloorLabel(floor).toLocaleUpperCase('ro-RO')}
                       </button>
                     ))}
                   </div>

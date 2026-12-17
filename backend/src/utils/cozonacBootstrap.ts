@@ -4,10 +4,10 @@ import { COZONAC_CATALOG, COZONAC_LAB, CozonacInputError, parsePickupDay } from 
 
 const bucharest = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bucharest' })
 
-export function cozonacPeriod(start: unknown, end: unknown) {
+export function cozonacPeriod(start: unknown, end: unknown, defaultDays = 15) {
   const from = start === undefined ? bucharest.format(new Date()) : parsePickupDay(start)
   const lastDay = new Date(from)
-  lastDay.setUTCDate(lastDay.getUTCDate() + 6)
+  lastDay.setUTCDate(lastDay.getUTCDate() + defaultDays - 1)
   const to = end === undefined ? lastDay.toISOString().slice(0, 10) : parsePickupDay(end)
   if (from > to) throw new CozonacInputError('Data de început trebuie să fie înaintea datei de sfârșit.')
   return { from, to }

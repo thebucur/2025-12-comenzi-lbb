@@ -28,7 +28,7 @@ export type Weight = string
 
 export type Shape = 'ROTUND' | 'DREPTUNGHIULAR' | 'ALTĂ FORMĂ'
 
-export type Floors = '1' | '2' | '3' | '4' | '5'
+export type Floors = '0' | '1' | '2' | '3' | '4' | '5'
 
 export type Coating = 'GLAZURĂ' | 'FRIȘCĂ' | 'CREMĂ' | 'NAKED' | 'DOAR CAPAC'
 

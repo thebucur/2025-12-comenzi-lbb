@@ -9,11 +9,19 @@ export type CozonacScheduleHour = {
   assortments: AssortmentTotal[]
 }
 
+type CozonacScheduleLocation = {
+  id: string
+  name: string
+  total: number
+  assortments: AssortmentTotal[]
+  hours: CozonacScheduleHour[]
+}
+
 type CozonacScheduleDay = {
   day: string
   total: number
   remaining: number
-  hours: CozonacScheduleHour[]
+  locations: CozonacScheduleLocation[]
 }
 
 const assortmentOrder = new Intl.Collator('ro', { sensitivity: 'base' })
@@ -61,52 +69,61 @@ function compareDays(first: string, second: string, today: string) {
   return first.localeCompare(second)
 }
 
-export function groupCozonacSchedule(orders: CozonacOrder[], ownLocationId: string | null | undefined, today: string): CozonacScheduleDay[] {
-  const sorted = orders.map(order => ({ order, assortment: firstAssortment(order) })).sort((a, b) =>
-    compareDays(a.order.pickupDay, b.order.pickupDay, today) ||
-    (a.order.pickupTime || '24:00').localeCompare(b.order.pickupTime || '24:00') ||
-    compareNames(a.assortment, b.assortment) ||
-    a.order.number - b.order.number,
-  )
-  const days = new Map<string, {
-    summary: CozonacScheduleDay
-    hoursByKey: Map<string, { summary: CozonacScheduleHour; totals: Map<string, AssortmentTotal> }>
-  }>()
-  for (const { order } of sorted) {
-    let day = days.get(order.pickupDay)
-    if (!day) {
-      day = { summary: { day: order.pickupDay, total: 0, remaining: 0, hours: [] }, hoursByKey: new Map() }
-      days.set(order.pickupDay, day)
-    }
+function groupOrders(orders: CozonacOrder[], keyOf: (order: CozonacOrder) => string) {
+  const groups = new Map<string, CozonacOrder[]>()
+  for (const order of orders) {
+    const key = keyOf(order)
+    const group = groups.get(key)
+    if (group) group.push(order)
+    else groups.set(key, [order])
+  }
+  return groups
+}
 
-    const key = cozonacOrderHour(order.pickupTime)
-    let hour = day.hoursByKey.get(key)
-    if (!hour) {
-      hour = { summary: { key, label: cozonacHourLabel(key), orders: [], assortments: [] }, totals: new Map() }
-      day.hoursByKey.set(key, hour)
-      day.summary.hours.push(hour.summary)
-    }
-    hour.summary.orders.push(order)
-    if (ownLocationId === undefined || (ownLocationId !== null && order.locationId !== ownLocationId)) continue
-    for (const { key: productKey, name, size, quantity } of order.items) {
-      let total = hour.totals.get(productKey)
-      if (!total) {
-        total = { key: productKey, name, size, total: 0, remaining: 0 }
-        hour.totals.set(productKey, total)
-        hour.summary.assortments.push(total)
-      }
-      total.total += quantity
-      day.summary.total += quantity
-      if (needsStock(order)) {
-        total.remaining += quantity
-        day.summary.remaining += quantity
-      }
+function assortmentTotals(orders: CozonacOrder[]) {
+  const totals = new Map<string, AssortmentTotal>()
+  for (const order of orders) {
+    const pending = needsStock(order)
+    for (const { key, name, size, quantity } of order.items) {
+      const row = totals.get(key) ?? { key, name, size, total: 0, remaining: 0 }
+      row.total += quantity
+      if (pending) row.remaining += quantity
+      totals.set(key, row)
     }
   }
-  return [...days.values()].map(({ summary }) => {
-    for (const hour of summary.hours) hour.assortments.sort((a, b) => compareNames(a.name, b.name))
-    return summary
-  })
+  return [...totals.values()].sort((a, b) => compareNames(a.name, b.name))
+}
+
+function groupHours(rows: CozonacOrder[], count: boolean) {
+  const hours: CozonacScheduleHour[] = []
+  for (const [key, entries] of groupOrders(rows, order => cozonacOrderHour(order.pickupTime))) {
+    entries.sort((a, b) => a.pickupTime.localeCompare(b.pickupTime) ||
+      compareNames(firstAssortment(a), firstAssortment(b)) || a.number - b.number)
+    hours.push({ key, label: cozonacHourLabel(key), orders: entries, assortments: count ? assortmentTotals(entries) : [] })
+  }
+  hours.sort((a, b) => (a.key || '24').localeCompare(b.key || '24'))
+  return hours
+}
+
+export function groupCozonacSchedule(orders: CozonacOrder[], ownLocationId: string | null | undefined, today: string): CozonacScheduleDay[] {
+  const days: CozonacScheduleDay[] = []
+  for (const [day, dailyOrders] of groupOrders(orders, order => order.pickupDay)) {
+    const locations: CozonacScheduleLocation[] = []
+    let total = 0
+    let remaining = 0
+    for (const [id, rows] of groupOrders(dailyOrders, order => order.locationId)) {
+      const count = ownLocationId === null || ownLocationId === id
+      const assortments = count ? assortmentTotals(rows) : []
+      const quantity = assortments.reduce((sum, item) => sum + item.total, 0)
+      total += quantity
+      remaining += assortments.reduce((sum, item) => sum + item.remaining, 0)
+      const hours = groupHours(rows, count)
+      locations.push({ id, name: rows[0].locationName, total: quantity, assortments, hours })
+    }
+    locations.sort((a, b) => compareNames(a.name, b.name))
+    days.push({ day, total, remaining, locations })
+  }
+  return days.sort((a, b) => compareDays(a.day, b.day, today))
 }
 
 export function sumItems(items: CozonacItem[]) {
@@ -154,9 +171,9 @@ type LocationSchedule = {
 export function dispatchSchedule(orders: CozonacOrder[], locationId: string, today: string) {
   const groups = new Map<string, Group>()
   const schedulesByLocation = new Map<string, LocationSchedule>()
-  const days = groupCozonacSchedule(orders.filter(order => !isLabPickup(order) || !order.deliveredAt), undefined, today)
-  const hoursByDay = days.map(({ day, hours }) => {
-    const visible = hours.flatMap(hour => {
+  const days = groupOrders(orders.filter(order => !isLabPickup(order) || !order.deliveredAt), order => order.pickupDay)
+  const hoursByDay = [...days].sort(([a], [b]) => compareDays(a, b, today)).map(([day, rows]) => {
+    const visible = groupHours(rows, false).flatMap(hour => {
       const id = `${day}/${hour.key}`
       const byLocation = new Map<string, CozonacOrder[]>()
       for (const order of hour.orders) {

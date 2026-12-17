@@ -1,13 +1,13 @@
 import { currentUserId } from '../services/session'
 import { useEffect, useState } from 'react'
-import axios from 'axios'
+import OrderPrintActions from './OrderPrintActions'
 import { useParams, useNavigate } from 'react-router-dom'
-import api, { downloadOrderPdf } from '../services/api'
+import api from '../services/api'
 import { getAbsoluteImageUrl } from '../utils/imageUrl'
 import { getDateRecencyClass } from '../utils/dateRecency'
 import { formatBucharestDate, formatBucharestTime } from '../utils/date'
 import { formatPhoneDisplay } from '../utils/phone'
-import { formatCakeExclusions, getCakeDecoration, groupOrderPhotos } from '../utils/cakeOrder'
+import { cakeFloorLabel, formatCakeExclusions, getCakeDecoration, groupOrderPhotos } from '../utils/cakeOrder'
 import type { CakeDetails } from '../types/order.types'
 import CakeExtraDetails from './CakeExtraDetails'
 import CakePhotoGallery from './CakePhotoGallery'
@@ -29,6 +29,7 @@ interface OrderData {
   createdById?: string | null
   id: string
   orderNumber: string
+  hasPastry?: boolean
   clientName: string
   phoneNumber: string
   deliveryMethod: string
@@ -75,8 +76,6 @@ function UserOrderDetails() {
   const [order, setOrder] = useState<OrderData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [printError, setPrintError] = useState<string | null>(null)
-  const [printing, setPrinting] = useState(false)
 
   useEffect(() => {
     const fetchOrder = async () => {
@@ -144,20 +143,6 @@ function UserOrderDetails() {
   ]
   const ownOrder = !!order.createdById && order.createdById === currentUserId()
 
-  const reprint = async () => {
-    setPrinting(true)
-    setPrintError(null)
-    try {
-      await downloadOrderPdf(order.id, order.orderNumber, true)
-    } catch (error) {
-      setPrintError(axios.isAxiosError(error) && error.response?.status === 401
-        ? 'Autentifică-te din nou ca să poți retipări comanda.'
-        : 'PDF-ul nu s-a putut genera. Încearcă din nou.')
-    } finally {
-      setPrinting(false)
-    }
-  }
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary via-purple-50 to-primary">
       <div className="absolute top-20 right-20 w-96 h-96 bg-accent-purple/10 rounded-full blur-3xl animate-float"></div>
@@ -176,13 +161,10 @@ function UserOrderDetails() {
             <button type="button" className="btn-active rounded-2xl px-6 py-3 font-bold" onClick={() => navigate(`/my-orders/${order.id}/edit`)}>
               Editează comanda
             </button>
-            <button type="button" className="btn-neumorphic rounded-2xl px-6 py-3 font-bold text-secondary disabled:opacity-50" disabled={printing} onClick={reprint}>
-              {printing ? 'Se pregătește PDF-ul…' : 'Retipărește comanda'}
-            </button>
+            <OrderPrintActions key={order.id} order={order} ownerMode />
           </>
         )}
         </div>
-        {printError && <p role="alert" className="mb-4 text-red-700">{printError}</p>}
 
         <div className="text-center mb-12">
           <div className="inline-flex items-center justify-center w-24 h-24 rounded-full bg-gradient-to-r from-accent-purple to-accent-pink shadow-glow-purple mb-6 animate-float">
@@ -263,7 +245,7 @@ function UserOrderDetails() {
                 <section key={cake.id ?? index} aria-labelledby={`order-cake-${index}`} className="space-y-3 rounded-2xl border border-secondary/15 p-4">
                   <h3 id={`order-cake-${index}`} className="font-bold text-secondary">Tort {index + 1}</h3>
                   <p className="text-secondary">{[cake.cakeType, formatCakeExclusions(cake.details?.excludedIngredients), cake.weight === 'ALTĂ GREUTATE' ? cake.customWeight : cake.weight,
-                    cake.shape, cake.floors && `${cake.floors} ${Number(cake.floors) === 1 ? 'etaj' : 'etaje'}`].filter(Boolean).join(' · ')}</p>
+                    cake.shape, cake.floors && cakeFloorLabel(cake.floors)].filter(Boolean).join(' · ')}</p>
                   <CakeExtraDetails details={{ ...cake.details, decoration: getCakeDecoration(cake, index, order) }} />
                   <CakePhotoGallery cakeNumber={index + 1} photos={byCake[index]} />
                 </section>

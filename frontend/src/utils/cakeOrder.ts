@@ -37,7 +37,13 @@ export function cakeExclusionWarnings(decoration: CakeDecoration | undefined, in
 }
 
 export function cakeFloorOptions(configured: readonly Floors[] = ['2', '3', '4', '5']): Floors[] {
-  return ['2', ...configured.filter(floor => floor !== '1' && floor !== '2')]
+  // '0' is an explicit choice. Keep '1' readable on existing orders and null for unanswered fields.
+  return ['0', '2', ...configured.filter(floor => !['0', '1', '2'].includes(floor))]
+}
+
+export function cakeFloorLabel(floor: string) {
+  if (floor === '0') return 'Fără etaj'
+  return floor === '1' ? '1 etaj' : `${floor} etaje`
 }
 
 export function isTieredCakeWeight(weight: string | null | undefined) {

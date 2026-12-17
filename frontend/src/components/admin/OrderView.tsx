@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
-import api, { downloadOrderPdf, orderEditAuthorization } from '../../services/api'
+import OrderPrintActions from '../OrderPrintActions'
+import api, { orderEditAuthorization } from '../../services/api'
 import { normalizeColorOptions, type ColorOption } from '../../constants/colors'
 import { getAbsoluteImageUrl } from '../../utils/imageUrl'
 import { getDateRecencyClass } from '../../utils/dateRecency'
@@ -11,7 +12,7 @@ import { formatPhoneDisplay, getPhoneValidationError, isCompletePhoneNumber, nor
 import type { CakeDecoration, CakeDelivery, Floors } from '../../types/order.types'
 import { cakeFields, type CakeData } from '../../utils/orderDeliveries'
 import { CakeDeliveryFields } from '../CakeDeliveryEditor'
-import { cakeExclusionWarnings, cakeFloorOptions, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, groupOrderPhotos, isTieredCakeWeight } from '../../utils/cakeOrder'
+import { cakeExclusionWarnings, cakeFloorLabel, cakeFloorOptions, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, groupOrderPhotos, isTieredCakeWeight } from '../../utils/cakeOrder'
 import CakeExclusionFields from '../CakeExclusionFields'
 import CakeExtraDetails from '../CakeExtraDetails'
 import CakePhotoGallery from '../CakePhotoGallery'
@@ -131,10 +132,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
   const [saving, setSaving] = useState(false)
   const [editError, setEditError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
-  const [printing, setPrinting] = useState(false)
-  const [sendingEmail, setSendingEmail] = useState(false)
-  const [showPrintModal, setShowPrintModal] = useState(false)
-  const [printResult, setPrintResult] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
   const cakeTypes = (config?.sortiment?.cakeTypes as string[]) || defaultCakeTypes
   const weights = (config?.sortiment?.weights as string[]) || defaultWeights
@@ -171,19 +168,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
   const backPath = ownerMode ? `/my-orders/${id}` : '/dashboard'
   const backLabel = ownerMode ? 'Înapoi la comandă' : 'Înapoi la panou'
 
-  const handleDownloadPDF = async () => {
-    if (!id || !order) return
-    setPrinting(true)
-    try {
-      await downloadOrderPdf(id, order.orderNumber, ownerMode)
-    } catch (err) {
-      console.error('Error downloading PDF:', err)
-      alert('Eroare la descărcarea PDF-ului')
-    } finally {
-      setPrinting(false)
-    }
-  }
-
   const openEditModal = () => {
     if (!order) return
     setSaved(false)
@@ -192,30 +176,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
     setRemovedPhotos(new Set())
     setNewPhotos([])
     setShowEditModal(true)
-  }
-
-  const handlePrintClick = () => {
-    setPrintResult(null)
-    setShowPrintModal(true)
-  }
-
-  const handleConfirmSendEmail = async () => {
-    if (!id || !order) return
-    setSendingEmail(true)
-    try {
-      const res = await api.post(`/orders/${id}/generate-pdf`, { sendEmail: true })
-      const data = res.data as { emailSent?: boolean; emailError?: string }
-      if (data.emailSent === false && data.emailError) {
-        setPrintResult({ type: 'error', message: `Email netrimis: ${data.emailError}` })
-      } else {
-        setPrintResult({ type: 'success', message: `Comanda #${order.orderNumber} a fost trimisă pe email cu succes!` })
-      }
-    } catch (err: any) {
-      console.error('Error sending order email:', err)
-      setPrintResult({ type: 'error', message: err.response?.data?.error || err.response?.data?.emailError || 'Eroare la trimiterea comenzii pe email' })
-    } finally {
-      setSendingEmail(false)
-    }
   }
 
   const handleSaveEdit = async () => {
@@ -427,19 +387,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
           >
             ✏️ Editează
           </button>
-          <button
-            onClick={handleDownloadPDF}
-            disabled={printing}
-            className="btn-active px-6 py-3 rounded-2xl font-bold disabled:opacity-50"
-          >
-            {printing ? 'Se pregătește PDF-ul…' : ownerMode ? 'Retipărește comanda' : 'Descarcă PDF'}
-          </button>
-          {!ownerMode && <button
-            onClick={handlePrintClick}
-            className="bg-green-500/20 border-2 border-green-500/50 px-6 py-3 rounded-2xl font-bold text-green-700 hover:scale-105 transition-all inline-flex items-center gap-2"
-          >
-            🖨️ Print
-          </button>}
+          <OrderPrintActions key={order.id} order={order} ownerMode={ownerMode} />
         </div>
         {saved && <p role="status" className="mb-6 font-semibold text-green-800">Comanda a fost salvată.</p>}
 
@@ -549,7 +497,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                       <div className="bg-primary/50 p-4 rounded-2xl">
                         <p className="text-sm text-secondary/60 mb-1">Număr etaje</p>
                         <p className="font-bold text-secondary text-lg">
-                          {cake.floors} {parseInt(String(cake.floors), 10) === 1 ? 'etaj' : 'etaje'}
+                          {cakeFloorLabel(cake.floors)}
                         </p>
                       </div>
                     )}
@@ -610,75 +558,6 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
             </div>
           )}
         </div>
-
-        {/* Print confirmation modal */}
-        {showPrintModal && (
-          <div className="fixed inset-0 bg-secondary/20 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-            <div className="glass-card max-w-md w-full p-8 animate-float">
-              <div className="text-center mb-6">
-                {!printResult ? (
-                  <>
-                    <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-green-500/20 mb-4">
-                      {sendingEmail ? (
-                        <svg className="animate-spin h-10 w-10 text-green-600" fill="none" viewBox="0 0 24 24">
-                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                        </svg>
-                      ) : (
-                        <span className="text-4xl">🖨️</span>
-                      )}
-                    </div>
-                    <h3 className="text-3xl font-bold text-gradient mb-4">
-                      {sendingEmail ? 'Se trimite...' : 'Trimite comanda pe email'}
-                    </h3>
-                    {!sendingEmail && (
-                      <p className="text-secondary/80 text-lg">
-                        Comanda <span className="font-bold text-secondary">#{order.orderNumber}</span> va fi generată ca PDF și trimisă pe email.
-                      </p>
-                    )}
-                  </>
-                ) : printResult.type === 'success' ? (
-                  <>
-                    <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-green-500/20 mb-4">
-                      <svg className="w-10 h-10 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
-                    </div>
-                    <h3 className="text-3xl font-bold text-gradient mb-4">Trimis cu succes!</h3>
-                    <p className="text-secondary/80 text-lg">{printResult.message}</p>
-                  </>
-                ) : (
-                  <>
-                    <div className="inline-flex items-center justify-center w-20 h-20 rounded-full bg-red-500/20 mb-4">
-                      <svg className="w-10 h-10 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </div>
-                    <h3 className="text-3xl font-bold text-gradient mb-4">Eroare</h3>
-                    <p className="text-secondary/80 text-lg">{printResult.message}</p>
-                  </>
-                )}
-              </div>
-              <div className="flex gap-4 mt-8">
-                {!printResult && !sendingEmail && (
-                  <button
-                    onClick={handleConfirmSendEmail}
-                    className="flex-1 bg-green-500 hover:bg-green-600 text-white px-6 py-4 rounded-2xl font-bold hover:scale-105 transition-all"
-                  >
-                    ✓ Trimite
-                  </button>
-                )}
-                <button
-                  onClick={() => setShowPrintModal(false)}
-                  disabled={sendingEmail}
-                  className="flex-1 btn-neumorphic px-6 py-4 rounded-2xl font-bold text-secondary hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {printResult ? 'Închide' : '✕ Anulează'}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Edit order modal - aligned with site modals, no horizontal scroll */}
         {showEditModal && (
@@ -868,7 +747,7 @@ function AdminOrderView({ ownerMode = false }: { ownerMode?: boolean }) {
                                   <option value={cake.floors} disabled>{cake.floors} (comandă existentă)</option>
                                 )}
                                 {floors.map((opt) => (
-                                  <option key={opt} value={opt}>{opt}</option>
+                                  <option key={opt} value={opt}>{cakeFloorLabel(opt)}</option>
                                 ))}
                               </select>
                             </div>

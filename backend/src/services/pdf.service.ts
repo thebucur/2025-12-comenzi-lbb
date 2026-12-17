@@ -438,7 +438,7 @@ export const generatePDF = async (orderId: string, { persistPath = true, pastryO
           { highlightColor: '#90EE90' },
         )
         addField('Formă', cake.shape || undefined)
-        addField('Etaje', cake.floors || undefined)
+        addField('Etaje', cake.floors === '0' ? 'Fără etaj' : cake.floors || undefined)
       })
     }
 

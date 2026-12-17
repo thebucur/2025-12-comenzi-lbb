@@ -7,7 +7,7 @@ import { getAbsoluteImageUrl as getAbsoluteUrl } from '../../utils/imageUrl'
 import { formatBucharestDate } from '../../utils/date'
 import { formatPhoneDisplay, normalizePhoneDigits } from '../../utils/phone'
 import { getOrderEntryErrors } from '../../utils/orderEntry'
-import { cakeExclusionWarnings, displayCakeType, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
+import { cakeExclusionWarnings, cakeFloorLabel, displayCakeType, emptyCakeDecoration, formatCakeExclusions, getCakeDecoration, hasOtherProductsContent, isCakeStarted, isCakeValid, resolveCakeType } from '../../utils/cakeOrder'
 import type { CakeDelivery } from '../../types/order.types'
 import CakeExclusionFields from '../CakeExclusionFields'
 import CakeDeliveryEditor from '../CakeDeliveryEditor'
@@ -506,7 +506,7 @@ function Screen4Finalizare() {
                     <div className="bg-primary/50 p-4 rounded-2xl">
                       <p className="text-sm text-secondary/60 mb-1">Etaje</p>
                       <p className="font-bold text-secondary">
-                        {cake.floors} {parseInt(String(cake.floors), 10) === 1 ? 'etaj' : 'etaje'}
+                        {cakeFloorLabel(cake.floors)}
                       </p>
                     </div>
                   )}

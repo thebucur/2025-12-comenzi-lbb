@@ -66,6 +66,15 @@ async function submit(body: object, create = false) {
   return status
 }
 
+test('an explicit no-tier choice is stored on large cakes, unlike an unanswered field', async () => {
+  for (const weight of ['3 KG', 'ALTĂ GREUTATE']) {
+    const large = { ...cakes[0], shape: 'ROTUND', weight, customWeight: weight === '3 KG' ? null : '5 KG' }
+    assert.equal(await submit({ ...creation, cakes: [large] }, true), 400)
+    assert.equal(await submit({ ...creation, cakes: [{ ...large, floors: '0' }] }, true), 201)
+    assert.equal(stored.cakes[0].floors, '0')
+  }
+})
+
 test('interactive edits require the displayed version and reject stale edits', async () => {
   assert.equal(await submit({ clientName: 'Maria' }), 400)
   assert.equal(await submit({ expectedUpdatedAt: '2021-01-01T00:00:00.000Z', clientName: 'Maria' }), 409)

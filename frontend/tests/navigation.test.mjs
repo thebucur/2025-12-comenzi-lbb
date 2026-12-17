@@ -217,7 +217,7 @@ test('new stores can opt into pickup without submitting a role or location overr
   })
 })
 
-test('resuming a cake validates step one, defaults to two tiers and confirms all missing exclusions before sending', async t => {
+test('resuming a cake defaults to two tiers, accepts no tier and confirms missing exclusions before sending', async t => {
   const page = await (await fixture(t)).newPage()
   await page.route('**/api/upload/*/photos', route => route.fulfill({
     json: { photos: [], otherProductPhotos: [], foaieDeZahar: null },
@@ -244,6 +244,10 @@ test('resuming a cake validates step one, defaults to two tiers and confirms all
   await click('MOUSSE DE VANILIE')
   await click('3 KG')
   await page.getByRole('button', { name: '2 ETAJE', pressed: true }).waitFor()
+  const tierChoices = page.getByRole('button', { name: /^(FĂRĂ ETAJ|\d+ ETAJE)$/ })
+  assert.deepEqual((await tierChoices.allTextContents()).slice(0, 2), ['FĂRĂ ETAJ', '2 ETAJE'])
+  await click('FĂRĂ ETAJ')
+  await page.getByRole('button', { name: 'FĂRĂ ETAJ', pressed: true }).waitFor()
   await page.getByRole('button', { name: /ROTUND/ }).click()
   await click('+ Fără ingredient')
   await page.getByLabel('Ingredient de exclus 1').fill('nuci')
@@ -253,6 +257,7 @@ test('resuming a cake validates step one, defaults to two tiers and confirms all
   await page.getByPlaceholder(/Descrieți decorațiunile/).fill('Fără nuci și alune')
   await page.getByPlaceholder(/Notați orice alte/).fill('Fara cocos')
   await next()
+  await page.getByText('Fără etaj', { exact: true }).waitFor()
   await page.getByText(/TRIMITE COMANDA/).click()
   const confirm = page.getByRole('button', { name: /Trimite comanda oricum/ })
   await confirm.waitFor()
@@ -263,7 +268,42 @@ test('resuming a cake validates step one, defaults to two tiers and confirms all
   await Promise.all([page.waitForResponse(origin + '/api/orders'), confirm.click()])
   assert.equal(submissions.length, 1)
   assert.deepEqual(submissions[0].cakes[0].details.excludedIngredients, ['nuci'])
-  assert.equal(submissions[0].cakes[0].floors, '2')
+  assert.equal(submissions[0].cakes[0].floors, '0')
   assert.ok(submissions[0].cakes[0].photoKey)
   assert.deepEqual(errors, [])
+})
+
+test('owners can download separately, cancel a reprint, send once and see unconfirmed email failures', async t => {
+  const page = await (await fixture(t)).newPage()
+  const order = {
+    id: 'cake', orderNumber: 42, createdById: 's', createdAt: '2026-12-01', pickupDate: '2026-12-24',
+    cakes: [], photos: [], colors: [], hasPastry: true, clientName: 'Test', phoneNumber: '0700000000',
+  }
+  const sent = []
+  await page.route('**/api/orders/cake', route => route.fulfill({ json: order }))
+  await page.route('**/api/orders/cake/print', route => route.fulfill({ contentType: 'application/pdf', body: '%PDF-test' }))
+  await page.route('**/api/orders/cake/generate-pdf', async route => {
+    const req = route.request()
+    sent.push([req.method(), req.headers().authorization, req.postDataJSON()])
+    return route.fulfill({ json: sent.length === 1 ? { emailSent: true } : { success: true } })
+  })
+  await login(page, '/login', 'TEST-LOCAL')
+  await page.getByText('Comandă nouă').waitFor()
+  await page.goto(origin + '/my-orders/cake')
+  const button = name => page.getByRole('button', { name, exact: true })
+  const reprint = button('Retipărește comanda')
+  await Promise.all([page.waitForEvent('download'), button('Descarcă PDF').click()])
+  await reprint.click()
+  await page.getByRole('dialog').getByText(/patiserie/).waitFor()
+  await button('Anulează').click()
+  assert.equal(sent.length, 0)
+  await reprint.click()
+  await button('Trimite').click()
+  await page.getByText(/trimisă la adresa de print/).waitFor()
+  assert.deepEqual(sent, [['POST', 'Bearer s', { sendEmail: true, reprint: true }]])
+  await button('Închide').click()
+  await reprint.click()
+  await button('Trimite').click()
+  await page.getByText(/Trimiterea nu a fost confirmată/).waitFor()
+  assert.equal(sent.length, 2)
 })

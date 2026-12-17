@@ -2,10 +2,10 @@ import { lazy, Suspense, useState } from 'react'
 import { button, input, primary } from './adminStyles'
 import { cozonacError, useStockRequest } from './cozonacApi'
 import { stockItems } from './schedule'
-import type { CozonacBalance, CozonacItem, CozonacLocation, CozonacProduct } from './types'
+import type { CozonacBalance, CozonacLocation, CozonacProduct } from './types'
+import CozonacItems from './CozonacItems'
 
 const InventoryHistory = lazy(() => import('./InventoryHistory'))
-const formatItems = (items: CozonacItem[]) => items.map(item => `${item.quantity} × ${item.name}`).join(' · ')
 const normalizeProductName = (name: string) => name.trim().normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/gu, ' ')
 
 export default function CozonacInventory({ admin, sites, products, balances, refresh }: {
@@ -64,7 +64,7 @@ export default function CozonacInventory({ admin, sites, products, balances, ref
     <ul className="space-y-2 py-2 text-sm">
       {sites.map(site => {
         const rows = balances.filter(stock => stock.locationId === site.id && stock.quantity !== 0)
-        return <li key={site.id}><strong>{site.name}</strong> · {rows.length ? formatItems(rows) : '0 disponibile'}</li>
+        return <li key={site.id}><strong>{site.name}</strong> · {rows.length ? <CozonacItems items={rows} /> : '0 disponibile'}</li>
       })}
     </ul>
     <fieldset className="min-w-0 space-y-3" disabled={busy || !!pending}>

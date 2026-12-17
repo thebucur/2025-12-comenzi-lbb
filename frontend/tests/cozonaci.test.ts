@@ -60,8 +60,9 @@ test('a completed lab pickup stays in history but only stores need replenishment
     order(4, '10:00', { ...lab, method: 'delivery', sentAt: '2026-12-08' }),
   ]
   const [day] = groupCozonacSchedule(orders, null, '2026-12-08')
-  assert.deepEqual(day.hours[0].orders.map(row => row.number), [1, 2, 3, 4])
-  assert.deepEqual([day.total, day.remaining, day.hours[0].assortments[0].remaining], [8, 4, 4])
+  assert.deepEqual(day.locations.map(site => site.hours[0].orders.map(row => row.number)), [[3], [1, 2, 4]])
+  assert.deepEqual([day.total, day.remaining], [8, 4])
+  assert.deepEqual(day.locations.map(site => site.assortments[0].remaining), [2, 2])
   assert.equal(productionPlan([], orders, []).demand.get('nuca-mare'), 4)
 })
 
@@ -105,7 +106,7 @@ test('hour groups sort by day and exact time and omit empty intervals', () => {
     order(1, '10:03'),
     order(3, '12:00'),
   ], 'store', '2026-12-08')
-  assert.deepEqual(days.flatMap(({ day, hours }) => hours.map(({ label, orders }) => [
+  assert.deepEqual(days.flatMap(({ day, locations }) => locations[0].hours.map(({ label, orders }) => [
     day, label, orders.map(({ number }) => number),
   ])), [
     ['2026-12-08', '10:00–11:00', [1, 2]],
@@ -126,8 +127,10 @@ test('hourly totals include sent orders and only count the current location', ()
   const [staff] = groupCozonacSchedule(orders, 'store', '2026-12-08')
   const [admin] = groupCozonacSchedule(orders, null, '2026-12-08')
   const [withoutStore] = groupCozonacSchedule(orders, undefined, '2026-12-08')
-  const [localAssortment] = staff.hours[0].assortments
-  assert.deepEqual(staff.hours[0].orders.map(order => order.number), [1, 3, 2])
+  const [localAssortment] = staff.locations[0].hours[0].assortments
+  assert.deepEqual(staff.locations.map(site => site.hours[0].orders.map(order => order.number)), [[1, 2], [3]])
+  assert.deepEqual(staff.locations[1].assortments, [])
+  assert.deepEqual(staff.locations[1].hours[0].assortments, [])
   assert.deepEqual([staff.total, staff.remaining], [4, 2])
   assert.deepEqual([localAssortment.total, localAssortment.remaining], [4, 2])
   assert.deepEqual([admin.total, admin.remaining], [6, 4])
@@ -136,7 +139,7 @@ test('hourly totals include sent orders and only count the current location', ()
 
 test('untimed orders remain visible in a separate group after scheduled orders', () => {
   const [day] = groupCozonacSchedule([order(1, ''), order(2, '10:30')], 'store', '2026-12-08')
-  assert.deepEqual(day.hours.map(group => [group.label, group.orders[0].number]), [
+  assert.deepEqual(day.locations[0].hours.map(group => [group.label, group.orders[0].number]), [
     ['10:00–11:00', 2], ['Fără oră', 1],
   ])
 })
@@ -150,9 +153,24 @@ test('hour summaries count all assortments, while each mixed order is listed onc
     order(3, '10:00', { locationId: 'other-store', items: [{ ...fistic, quantity: 7 }] }),
     order(5, '10:30', { items: [{ key: 'amandine', name: 'Amandine', size: 'small', quantity: 3 }], sentAt: '2026-12-08T08:00:00Z' }),
   ], 'store', '2026-12-08')
-  const [hour] = day.hours
-  assert.deepEqual(hour.orders.map(row => row.number), [1, 3, 2, 6, 5])
+  const [hour] = day.locations[0].hours
+  assert.deepEqual(hour.orders.map(row => row.number), [1, 2, 6, 5])
   assert.deepEqual(hour.assortments.map(({ name, total, remaining }) => [name, total, remaining]), [
     ['Amandine', 3, 0], ['Fistic', 3, 3], ['Nucă', 6, 6],
   ])
+})
+
+test('each day groups locations before hours with per-product totals including sent quantities', () => {
+  const afi = { locationId: 'afi', locationName: 'AFI' }
+  const fistic = { key: 'fistic', name: 'Fistic', size: 'small' as const, quantity: 3 }
+  const [day, next] = groupCozonacSchedule([
+    order(5, '08:00'), order(2, '10:00', afi),
+    order(3, '10:45', { ...afi, items: [fistic] }),
+    order(1, '12:00', { ...afi, sentAt: '2026-12-07' }),
+    order(4, '10:00', { ...afi, pickupDay: '2026-12-09' }),
+  ], null, '2026-12-08')
+  assert.deepEqual(day.locations.map(site => [site.name, site.total]), [['AFI', 7], ['Cofetărie', 2]])
+  assert.deepEqual(day.locations[0].assortments.map(a => [a.name, a.total, a.remaining]), [['Fistic', 3, 3], ['Nucă', 4, 2]])
+  assert.deepEqual(day.locations[0].hours.map(h => h.orders.map(o => o.number)), [[2, 3], [1]])
+  assert.deepEqual([day.total, day.remaining, next.locations[0].total], [9, 7, 2])
 })

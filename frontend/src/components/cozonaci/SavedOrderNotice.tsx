@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios'
 import type { CozonacOrder } from './types'
+import CozonacItems from './CozonacItems'
 
 export type SavedOrder = { savedOrder: CozonacOrder; row?: number }
 
@@ -14,7 +15,7 @@ export default function SavedOrderNotice({ order, onKeep }: { order: CozonacOrde
     <h3 className="text-base font-bold">Datele salvate pentru comanda #{order.number}C</h3>
     <p>{order.clientName}{order.phone && ` · ${order.phone}`}{order.protocol && ' · Protocol'}</p>
     <p>{order.pickupDay} · {order.pickupTime || 'Fără oră'} · {order.address || order.locationName}</p>
-    <p className="font-bold">{order.items.map(item => `${item.quantity} × ${item.name}`).join(' · ')}</p>
+    <p className="font-bold"><CozonacItems items={order.items} /></p>
     {order.cakeOrderNumber != null && <p>Tort asociat #{order.cakeOrderNumber}</p>}
     {order.staffName && <p>Preluată de {order.staffName}</p>}
     {order.advance != null && <p>Avans {order.advance} lei</p>}

@@ -268,7 +268,7 @@ router.get('/orders/:id/related', async (req, res) => {
 
 router.get('/ordinary', requireOrderAdmin, async (req, res) => {
   try {
-    const period = cozonacPeriod(req.query.from, req.query.to)
+    const period = cozonacPeriod(req.query.from, req.query.to, 7)
     const version = queryString(req.query.version, 64)
     const result = await prisma.$transaction(tx => ordinarySchedule(tx, period, version), { isolationLevel: 'RepeatableRead' })
     res.set('Cache-Control', 'no-store')

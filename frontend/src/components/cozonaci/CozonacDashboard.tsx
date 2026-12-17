@@ -4,6 +4,7 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
 import CozonacOrderForm from './CozonacOrderForm'
+import CozonacItems from './CozonacItems'
 import { cozonacError, useCozonacBootstrap, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
 import { groupCozonacSchedule, isLabPickup, shiftDay, type CozonacScheduleHour } from './schedule'
@@ -11,6 +12,7 @@ import type { CozonacBootstrap, CozonacCake, CozonacOrder, CozonacRole } from '.
 
 const primaryButton = 'btn-active min-h-11 rounded-xl px-5 py-3 text-sm font-bold disabled:opacity-50'
 const secondaryButton = 'min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-secondary hover:bg-purple-100 disabled:opacity-50'
+const scheduleDays = 15
 const filterField = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 max-w-full text-base'
 
 function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () => Promise<void> }) {
@@ -261,7 +263,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
         {order.notes && <p className="whitespace-pre-wrap break-words">{order.notes}</p>}
         {order.staffName && <p>Preluată de <strong>{order.staffName}</strong></p>}
         {order.advance != null && <p>Avans <strong>{new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'RON' }).format(order.advance)}</strong></p>}
-        <p className="break-words text-sm">Comanda completă: {order.items.map(item => item.quantity + ' × ' + item.name).join(' · ')}</p>
+        <p className="text-sm">Comanda completă <CozonacItems items={order.items} /></p>
         {opened && order.cakeOrderId && <OrderAssociations key={order.cakeOrderId} order={order} admin={role === 'ADMIN'} />}
         {laboratory && (
           <div className="flex flex-wrap items-center gap-2">
@@ -315,16 +317,10 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
   const [error, setError] = useState('')
   const pickups = hour.orders.filter(order => order.method === 'pickup' &&
     (role === 'LABORATORY' || (role === 'STORE' && order.locationId === ownLocationId)))
-  const pendingBySite = new Map<string, CozonacOrder[]>()
-  for (const order of pickups) {
-    if (order.deliveredAt) continue
-    const rows = pendingBySite.get(order.locationId) ?? []
-    rows.push(order)
-    pendingBySite.set(order.locationId, rows)
-  }
-  const allDelivered = pickups.length > 0 && !pendingBySite.size
+  const pending = pickups.filter(order => !order.deliveredAt)
+  const allDelivered = pickups.length > 0 && !pending.length
 
-  async function deliverHour(pending: CozonacOrder[]) {
+  async function deliverHour() {
     if (!pending.length || handingOff) return
     setError('')
     setHandingOff(true)
@@ -342,7 +338,7 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
     if (event.currentTarget === event.target && event.currentTarget.open) setOpened(true)
   }}>
     <summary className="cursor-pointer rounded-xl p-2.5 text-purple-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700 sm:p-3">
-      <span className="ml-1 inline-flex min-w-0 max-w-[calc(100%-1rem)] flex-wrap items-center gap-1.5 align-middle sm:gap-x-3">
+      <span className="ml-1 inline-flex min-w-0 max-w-[calc(100%-1.75rem)] flex-wrap items-center gap-1.5 align-middle sm:gap-x-3">
         <strong className="tabular-nums">{hour.label}</strong>
         {allDelivered && <span className="rounded-full bg-green-50 px-3 py-1 text-sm font-bold text-green-900">✓ Toate ridicările predate</span>}
         {hour.assortments.map(assortment => (
@@ -362,12 +358,10 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
       </div>}
       {pickups.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-1">
-          {[...pendingBySite].map(([siteId, pending]) => (
-            <button type="button" key={siteId} className={primaryButton}
-              disabled={handingOff} onClick={() => void deliverHour(pending)}>
-              {handingOff ? 'Se predau…' : 'Predă toate'}{role === 'LABORATORY' && ` · ${pending[0].locationName} (${pending.length})`}
-            </button>
-          ))}
+          {pending.length > 0 && <button type="button" className={primaryButton}
+            disabled={handingOff} onClick={() => void deliverHour()}>
+            {handingOff ? 'Se predau…' : 'Predă toate'}{role === 'LABORATORY' && ` · ${pending[0].locationName} (${pending.length})`}
+          </button>}
           {error && <p className="w-full text-sm font-semibold text-red-800" role="alert">{error}</p>}
         </div>
       )}
@@ -380,7 +374,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const [params, setParams] = useSearchParams()
   const { hash } = useLocation()
   const [from, setFrom] = useState(getTodayString)
-  const [to, setTo] = useState(() => shiftDay(from, 6))
+  const [to, setTo] = useState(() => shiftDay(from, scheduleDays - 1))
   const [staffView, setStaffView] = useState<'orders' | 'stock'>('orders')
   const [showFilters, setShowFilters] = useState(false)
   const [showOrderDetails, setShowOrderDetails] = useState(false)
@@ -427,12 +421,15 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   }, [admin, cakeId, cakeRetry])
 
   const today = getTodayString()
-  const days = useMemo(() => {
-    if (!from || !to || from > to) return []
+  const { days, orderCount } = useMemo(() => {
+    if (!from || !to || from > to) return { days: [], orderCount: 0 }
     const visibleOrders = data?.orders.filter(order =>
       order.pickupDay >= from && order.pickupDay <= to && (!locationId || order.locationId === locationId),
     ) ?? []
-    return groupCozonacSchedule(visibleOrders, central ? null : data?.ownLocationId ?? undefined, today)
+    return {
+      days: groupCozonacSchedule(visibleOrders, central ? null : data?.ownLocationId ?? undefined, today),
+      orderCount: visibleOrders.length,
+    }
   }, [central, data, from, to, locationId, today])
 
   function formMode(open: boolean) {
@@ -448,8 +445,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
     setStatus(`Comanda #${order.number}C a fost salvată.`)
     setStaffView('orders')
     if (!from || !to || order.pickupDay < from || order.pickupDay > to) {
-      setFrom(order.pickupDay)
-      setTo(shiftDay(order.pickupDay, 6))
+      showPeriod(order.pickupDay)
     } else {
       void refresh()
     }
@@ -459,15 +455,14 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
 
   const linked = cakeResult?.id === cakeId ? cakeResult : undefined
   const invalidRange = !from || !to || from > to
-  function showWeek(start: string) {
+  function showPeriod(start: string, length = scheduleDays) {
     setFrom(start)
-    setTo(shiftDay(start, 6))
+    setTo(shiftDay(start, length - 1))
   }
   const shortDay = (day: string) => formatBucharestDate(day, { day: 'numeric', month: 'short', year: 'numeric' })
   const canShowTotals = central || !!data?.ownLocationId
   const remaining = days.reduce((sum, day) => sum + day.remaining, 0)
   const total = days.reduce((sum, day) => sum + day.total, 0)
-  const orderCount = days.reduce((sum, day) => day.hours.reduce((count, hour) => count + hour.orders.length, sum), 0)
   const Surface = admin ? 'section' : 'main'
 
   return (
@@ -560,20 +555,23 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
                   onClick={() => setShowFilters(value => !value)}>Filtre</button>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-sm" role="group" aria-label="Perioada comenzilor">
-              {!invalidRange && <strong className="mr-2">{shortDay(from)} – {shortDay(to)}</strong>}
+            <div className="grid grid-cols-2 items-center gap-2 text-sm sm:flex sm:flex-wrap" role="group" aria-label="Perioada comenzilor">
+              {!invalidRange && <strong className="col-span-2 mr-2">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</strong>}
+              <button type="button" className={from === today && to === today ? primaryButton : secondaryButton}
+                aria-pressed={from === today && to === today} onClick={() => showPeriod(getTodayString(), 1)}>Doar azi</button>
+              <button type="button" className={secondaryButton}
+                onClick={() => showPeriod(getTodayString())}>{scheduleDays} zile de azi</button>
               <button type="button" className={secondaryButton} disabled={invalidRange}
-                onClick={() => showWeek(shiftDay(from, -7))}>← 7 zile</button>
-              <button type="button" className={secondaryButton} onClick={() => showWeek(today)}>De azi</button>
+                aria-label={`Precedentele ${scheduleDays} zile`} onClick={() => showPeriod(shiftDay(from, -scheduleDays))}>← {scheduleDays} zile</button>
               <button type="button" className={secondaryButton} disabled={invalidRange}
-                onClick={() => showWeek(shiftDay(to, 1))}>Următoarele 7 zile →</button>
+                aria-label={`Următoarele ${scheduleDays} zile`} onClick={() => showPeriod(shiftDay(to, 1))}>{scheduleDays} zile →</button>
             </div>
             <div id="cozonac-schedule-filters" hidden={!showFilters}>
               <div className={`grid gap-3 ${central ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
                 <label className="min-w-0 text-sm font-semibold">De la
                   <input type="date" className={filterField} value={from} onChange={event => {
                     setFrom(event.target.value)
-                    if (event.target.value && (!to || event.target.value > to)) setTo(shiftDay(event.target.value, 6))
+                    if (event.target.value && (!to || event.target.value > to)) setTo(shiftDay(event.target.value, scheduleDays - 1))
                   }} />
                 </label>
                 <label className="min-w-0 text-sm font-semibold">Până la
@@ -598,10 +596,10 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
               </p>
             )}
             {!invalidRange && days.length === 0 && <p className="py-2 text-sm">Nu sunt comenzi de cozonaci în perioada selectată.</p>}
-            {days.map(({ day, remaining, total, hours }) => (
+            {days.map(({ day, remaining, total, locations }) => (
               <details key={day} className="rounded-xl border border-secondary/15 bg-primary/60">
                 <summary className="cursor-pointer rounded-xl p-3 font-bold text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700">
-                  <span className="ml-1 inline-flex min-w-0 max-w-[calc(100%-1rem)] flex-wrap items-baseline gap-x-3 gap-y-1 align-middle">
+                  <span className="ml-1 inline-flex min-w-0 max-w-[calc(100%-1.75rem)] flex-wrap items-baseline gap-x-3 gap-y-1 align-middle">
                     <time dateTime={day} className="first-letter:uppercase">{formatBucharestDate(`${day}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })}</time>
                     {day === today && <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-bold text-purple-950">Astăzi</span>}
                     {canShowTotals && <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-semibold text-purple-950">
@@ -610,7 +608,29 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
                   </span>
                 </summary>
                 <div className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
-                  {hours.map(hour => <HourDetails key={hour.key} hour={hour} role={admin ? 'ADMIN' : data.role} ownLocationId={data.ownLocationId} refresh={refresh} />)}
+                  {locations.map(site => (
+                    <details key={site.id} className="rounded-xl border border-secondary/10 bg-white">
+                      <summary className="cursor-pointer rounded-xl p-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700">
+                        <span className="ml-1 inline-flex max-w-[calc(100%-1.75rem)] flex-wrap items-center gap-2 align-middle">
+                          <strong className="break-words">{site.name}</strong>
+                          {site.assortments.length > 0 && <>
+                            <span className="rounded-full bg-purple-900 px-2.5 py-1 text-xs font-bold tabular-nums text-white">
+                              {site.total} în total
+                            </span>
+                            {site.assortments.map(item => (
+                              <span key={item.key} className="max-w-full break-words rounded-full bg-purple-100 px-2 py-1 text-xs font-bold text-purple-950">
+                                {item.total} × {item.name}
+                              </span>
+                            ))}
+                          </>}
+                        </span>
+                      </summary>
+                      <div className="space-y-2 border-t border-secondary/10 p-2">
+                        {site.hours.map(hour => <HourDetails key={hour.key} hour={hour} role={admin ? 'ADMIN' : data.role}
+                          ownLocationId={data.ownLocationId} refresh={refresh} />)}
+                      </div>
+                    </details>
+                  ))}
                 </div>
               </details>
             ))}

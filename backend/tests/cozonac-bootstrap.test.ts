@@ -73,7 +73,7 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   assert.deepEqual(first.body.freeShipments, [free])
   assert.equal(first.body.dispatches, undefined)
   assert.equal(first.body.movements, undefined)
-  assert.deepEqual(reads[0].where.OR[0].pickupDay, { gte: '2026-12-20', lte: '2026-12-26' })
+  assert.deepEqual(reads[0].where.OR[0].pickupDay, { gte: '2026-12-20', lte: '2027-01-03' })
   assert.deepEqual(reads[0].where.OR[1], { method: 'pickup', locationId: { not: 'lab' }, deliveredAt: { not: null }, sentAt: null })
   assert.equal(first.body.locations.filter(({ id }: { id: string }) => id === 'lab').length, 1)
   assert.ok(reads[0].select.items)
