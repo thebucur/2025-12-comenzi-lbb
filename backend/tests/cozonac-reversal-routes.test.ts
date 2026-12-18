@@ -134,4 +134,17 @@ test('shipping does not imply preparation, and the laboratory can reverse shipme
   assert.equal((await request('/allocate', allocate)).status, 200)
   assert.ok(rows.get('localDraft')!.sentAt)
   assert.ok(rows.get('localDraft')!.preparedAt)
+
+  balances.set('lab', 3)
+  balances.set('shop', 0)
+  const free = { locationId: 'shop', requestId: 'free-lot', freeItems: [{ key: 'ncsr', quantity: 5 }] }
+  assert.equal((await request('/dispatch', { ...free, ids: ['draft'] })).status, 409)
+  assert.equal((await request('/dispatch', { ...free, ids: [], confirmedDeficits: {} })).status, 409)
+  assert.equal(balances.get('lab'), 3)
+  assert.equal((await request('/dispatch', { ...free, ids: [], confirmedDeficits: { ncsr: -2 } })).status, 200)
+  assert.equal(balances.get('lab'), -2)
+  assert.equal(balances.get('shop'), 5)
+  assert.equal((await request('/dispatch', { ...ship, requestId: 'ordinary' })).status, 409)
+  assert.deepEqual(movements.slice(-2).map(row => [row.locationId, row.kind, row.items[0].quantity]),
+    [['lab', 'dispatch', 5], ['shop', 'receive', 5]])
 })

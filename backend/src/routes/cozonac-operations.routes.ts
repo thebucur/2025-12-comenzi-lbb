@@ -85,7 +85,10 @@ function groupedItems(lines: CozonacItem[]) {
 }
 
 async function updateBalances(tx: Prisma.TransactionClient, locationId: string, lines: CozonacItem[], change: StockChange, actor: Actor,
-  request?: { requestId: string; requestHash: string }) {
+  { request, confirmedDeficits }: {
+    request?: { requestId: string; requestHash: string }
+    confirmedDeficits?: Record<string, number>
+  } = {}) {
   const items = groupedItems(lines)
   if (!items.length) return []
   const existing = new Map((await tx.cozonacBalance.findMany({
@@ -95,8 +98,17 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
     item,
     newBalance: deriveCozonacBalance(existing.get(item.key) ?? { quantity: 0, soldSinceSet: 0 }, change, item.quantity, item.name),
   }))
-  if (locationId === COZONAC_LAB.id && changes.some(row => row.newBalance.quantity < 0)) {
-    throw new CozonacOperationError(409, 'Stoc insuficient în laborator.')
+  if (locationId === COZONAC_LAB.id) {
+    for (const { item, newBalance } of changes) {
+      if (newBalance.quantity >= 0) continue
+      // Restocking and reversals can reduce an existing deficit in several steps.
+      if (change !== 'dispatch-free' && newBalance.quantity < (existing.get(item.key)?.quantity ?? 0)) {
+        throw new CozonacOperationError(409, 'Stoc insuficient în laborator.')
+      }
+      if (change === 'dispatch-free' && confirmedDeficits && confirmedDeficits[item.key] !== newBalance.quantity) {
+        throw new CozonacOperationError(409, `Stocul s-a schimbat. Soldul pentru ${item.name} ar fi ${newBalance.quantity} buc. Verifică lotul și confirmă din nou.`)
+      }
+    }
   }
   const balances = []
   for (const { item, newBalance } of changes) {
@@ -107,7 +119,7 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
     }))
   }
   await tx.cozonacMovement.create({ data: {
-    locationId, kind: change, actorId: actor.id, items,
+    locationId, kind: change === 'dispatch-free' ? 'dispatch' : change, actorId: actor.id, items,
     ...(request && { ...request, result: balances.map(row => ({ ...row, updatedAt: row.updatedAt.toISOString() })) }),
   } })
   return balances
@@ -178,7 +190,10 @@ function dispatchHandler(type: DispatchType) {
       const snapshotOrders = orders.map(order => snapshotOrder(order, parseCozonacItems(order.items)))
       const reservedItems = snapshotOrders.flatMap(order => order.items)
       if (type === 'shipment') {
-        await updateBalances(tx, COZONAC_LAB.id, [...reservedItems, ...freeItems], 'dispatch', actor)
+        const change = ids.length ? 'dispatch' : 'dispatch-free'
+        await updateBalances(tx, COZONAC_LAB.id, [...reservedItems, ...freeItems], change, actor, {
+          confirmedDeficits: req.body.confirmedDeficits,
+        })
         const replenishment = snapshotOrders.filter(order => order.replenishesFreeStock).flatMap(order => order.items)
         await updateBalances(tx, locationId, [...freeItems, ...replenishment], 'receive', actor)
       } else {
@@ -336,7 +351,7 @@ router.post('/stock', operation(async (req, actor) => {
       return { balances: saved.result }
     }
     await locationName(tx, locationId, sale)
-    return { balances: await updateBalances(tx, locationId, items, kind, actor, { requestId, requestHash }) }
+    return { balances: await updateBalances(tx, locationId, items, kind, actor, { request: { requestId, requestHash } }) }
   })
 }))
 

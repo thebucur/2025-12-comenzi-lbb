@@ -8,7 +8,7 @@ export function cozonacError(error: unknown, fallback: string) {
   return isAxiosError(error) && typeof error.response?.data?.error === 'string' ? error.response.data.error : fallback
 }
 
-export function useCozonacBootstrap(admin: boolean, from: string, to: string) {
+export function useCozonacBootstrap(admin: boolean, from: string, to: string, dispatchHistory = false) {
   const [data, setData] = useState<CozonacBootstrap | null>(null)
   const [error, setError] = useState('')
   const controller = useRef<AbortController | null>(null)
@@ -26,7 +26,7 @@ export function useCozonacBootstrap(admin: boolean, from: string, to: string) {
     try {
       const response = await api.get<CozonacBootstrap>('/cozonaci/bootstrap', {
         ...orderEditAuthorization(admin),
-        params: { from, to, version: poll ? range.version : undefined },
+        params: { from, to, dispatchHistory: dispatchHistory || undefined, version: poll ? range.version : undefined },
         signal: request.signal,
       })
       if (request.signal.aborted) return
@@ -40,9 +40,10 @@ export function useCozonacBootstrap(admin: boolean, from: string, to: string) {
     } finally {
       if (controller.current === request) controller.current = null
     }
-  }, [])
+  }, [dispatchHistory])
 
   useEffect(() => {
+    if (!from || !to || from > to) return
     active.current = { admin, from, to }
     void refresh()
     const poll = () => void refresh(true)

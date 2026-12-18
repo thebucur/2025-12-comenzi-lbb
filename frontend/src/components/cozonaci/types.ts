@@ -69,6 +69,7 @@ export type CozonacBootstrap = {
   balances: CozonacBalance[]
   version: string
   freeShipments: FreeShipment[]
+  nextDay?: string | null
 }
 
 export type CozonacCake = {
@@ -84,6 +85,7 @@ export type CozonacCake = {
 }
 
 export type CozonacAdminPanelProps = {
+  today: string
   admin: boolean
   data: CozonacBootstrap
   refresh: () => Promise<void>

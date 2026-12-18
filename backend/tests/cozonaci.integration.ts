@@ -186,4 +186,37 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   const updated = await call(poll, lab)
   assert.equal(updated.status, 200)
   assert.deepEqual(lots(await updated.json()), [])
+
+  // Only free-only shipments may overdraw the laboratory, even under concurrent retries.
+  await call('/stock', lab, { ...production, requestId: randomUUID(), items: [product] })
+  assert.equal((await balance()).quantity, 3)
+  const free = { locationId, ids: [], freeItems: [{ ...product, quantity: 5 }], requestId: randomUUID() }
+  const storeBalance = () => prisma.cozonacBalance.findUnique({ where: { locationId_key: { locationId, key: product.key } } })
+  const stale = await call('/dispatch', lab, { ...free, confirmedDeficits: { [product.key]: -1 } })
+  assert.equal(stale.status, 409)
+  assert.equal((await balance()).quantity, 3)
+  assert.equal(await storeBalance(), null)
+  const confirmed = { ...free, confirmedDeficits: { [product.key]: -2 } }
+  const retries = await Promise.all([call('/dispatch', lab, confirmed), call('/dispatch', lab, confirmed)])
+  assert.deepEqual(retries.map(response => response.status), [200, 200])
+  assert.deepEqual(await retries[0].json(), await retries[1].json())
+  assert.equal((await balance()).quantity, -2)
+  assert.equal((await storeBalance())?.quantity, 5)
+  assert.equal((await call('/stock', lab, { ...production, requestId: randomUUID(), items: [product] })).status, 200)
+  assert.equal((await balance()).quantity, -1)
+
+  const pastOrders = Array.from({ length: 16 }, (_, i) => ({
+    ...order, requestId: randomUUID(), pickupDay: '2099-10-' + (10 + i),
+  }))
+  assert.equal((await call('/orders/bulk', lab, { orders: pastOrders })).status, 201)
+  const history = async (from: string) => {
+    const response = await call('/bootstrap?dispatchHistory=true&from=' + from + '&to=2099-11-30', lab)
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const latest = await history('2099-11-30')
+  assert.equal(latest.nextDay, '2099-10-10')
+  assert.equal(latest.orders.filter((row: { locationId: string }) => row.locationId === locationId).length, 15)
+  const earlier = await history(latest.nextDay)
+  assert.equal(earlier.orders.filter((row: { locationId: string }) => row.locationId === locationId).length, 16)
 })

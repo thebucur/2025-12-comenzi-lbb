@@ -376,7 +376,8 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
 export default function CozonacDashboard({ admin = false }: { admin?: boolean }) {
   const [params, setParams] = useSearchParams()
   const { hash } = useLocation()
-  const [from, setFrom] = useState(getTodayString)
+  const [today, setToday] = useState(getTodayString)
+  const [from, setFrom] = useState(today)
   const [to, setTo] = useState(() => shiftDay(from, scheduleDays - 1))
   const [staffView, setStaffView] = useState<'orders' | 'stock'>('orders')
   const [showFilters, setShowFilters] = useState(false)
@@ -424,7 +425,30 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
     return () => controller.abort()
   }, [admin, cakeId, cakeRetry])
 
-  const today = getTodayString()
+  useEffect(() => {
+    // A bootstrap poll can return 204 all night. Advance the calendar independently.
+    const updateDay = () => {
+      const next = getTodayString()
+      if (next === today) return
+      setToday(next)
+      if (from === today && (to === today || to === shiftDay(today, scheduleDays - 1))) {
+        setFrom(next)
+        setTo(to === today ? next : shiftDay(next, scheduleDays - 1))
+      }
+    }
+    // Both Bucharest offsets are whole hours. Check at the boundary, including DST changes.
+    let timer: number
+    const checkHour = () => {
+      updateDay()
+      timer = window.setTimeout(checkHour, 3_600_000 - Date.now() % 3_600_000)
+    }
+    checkHour()
+    document.addEventListener('visibilitychange', updateDay)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', updateDay)
+    }
+  }, [today, from, to])
   const { days, orderCount } = useMemo(() => {
     if (!from || !to || from > to) return { days: [], orderCount: 0 }
     const visibleOrders = data?.orders.filter(order =>
@@ -644,7 +668,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </section>
         </>
       )}
-      {central && data && <div hidden={formOpen || quickProtocol || invalidRange || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} from={from} to={to} locationId={locationId} /></div>}
+      {central && data && <div hidden={formOpen || quickProtocol || invalidRange || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} today={today} from={from} to={to} locationId={locationId} /></div>}
     </Surface>
   )
 }

@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client'
 import { COZONAC_CATALOG, COZONAC_LAB, CozonacInputError, parsePickupDay } from './cozonacOrders'
 
 const bucharest = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bucharest' })
+const HISTORY_DAYS = 15
 
 export function cozonacPeriod(start: unknown, end: unknown, defaultDays = 15) {
   const from = start === undefined ? bucharest.format(new Date()) : parsePickupDay(start)
@@ -25,7 +26,7 @@ export function pendingFreeShipments(tx: Prisma.TransactionClient, locationId?: 
 }
 
 export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: string, admin: boolean,
-  period: ReturnType<typeof cozonacPeriod>, previous: string) {
+  period: ReturnType<typeof cozonacPeriod>, previous: string, dispatchHistory = false) {
   const account = await tx.user.findUnique({
     where: { id: userId }, select: { role: true, locationId: true, staffNames: true },
   })
@@ -38,8 +39,20 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const ownLocationId = locations.some(site => site.id === account.locationId) ? account.locationId : null
   const staffNames = Array.isArray(account.staffNames) ? account.staffNames.filter(name => typeof name === 'string') : []
   const dateScope = { pickupDay: { gte: period.from, lte: period.to } }
+  const history = dispatchHistory && globalView && !admin
+  const dispatchScope = { NOT: { method: 'pickup', locationId: COZONAC_LAB.id, deliveredAt: { not: null } } }
+  let nextDay: string | null = null
+  if (history) {
+    // Extend the window by 15 whole dispatch days, skipping gaps between seasons.
+    const dates = await tx.cozonacOrder.groupBy({
+      by: ['pickupDay'], orderBy: { pickupDay: 'desc' }, take: HISTORY_DAYS + 1,
+      where: { pickupDay: { lte: period.from }, ...dispatchScope },
+    })
+    nextDay = dates.length > HISTORY_DAYS ? dates.pop()!.pickupDay : null
+    dateScope.pickupDay.gte = dates[dates.length - 1]?.pickupDay ?? period.from
+  }
   // Only a shop handover from shelf stock creates a pending replenishment.
-  const orderScope = globalView
+  const orderScope = history ? { ...dateScope, ...dispatchScope } : globalView
     ? { OR: [dateScope, { method: 'pickup', locationId: { not: COZONAC_LAB.id }, deliveredAt: { not: null }, sentAt: null }] }
     : { ...dateScope, OR: [{ createdById: userId }, ...(ownLocationId ? [{ locationId: ownLocationId }] : [])] }
   const locationScope = globalView ? {} : { locationId: { in: ownLocationId ? [ownLocationId] : [] } }
@@ -47,7 +60,8 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const revision = { _count: true, _max: { updatedAt: true } } as const
   const ordersVersion = await tx.cozonacOrder.aggregate({ where: orderScope, ...revision })
   const stockVersion = await tx.cozonacBalance.aggregate({ where: locationScope, ...revision })
-  const base = { admin, role, ownLocationId, locations, catalog: COZONAC_CATALOG, staffNames, freeShipments }
+  const base = { admin, role, ownLocationId, locations, catalog: COZONAC_CATALOG, staffNames, freeShipments,
+    ...(history && { nextDay }) }
   const version = createHash('sha256').update(JSON.stringify([userId, period, base, ordersVersion, stockVersion])).digest('hex')
   if (previous === version) return null
 

@@ -24,7 +24,7 @@ test('preparation and shipping batches respect the 100 order limit in both views
     assert.deepEqual(groups.map(group => group.orders.length), expected)
     assert.deepEqual(groups.flatMap(group => group.orders), orders)
     assert.equal(plan.groups.size, expected.length)
-    assert.deepEqual(plan.schedulesByLocation.get('store')?.days.get('2026-12-08')?.map(({ group }) => group.orders.length), expected)
+    assert.deepEqual(plan.hoursByDay[0].sites[0].shifts.map(({ group }) => group.orders.length), expected)
     assert.equal(plan.hoursByDay[0].hours[0].totals[0].quantity, (amount + 1) * 2)
   }
 })
@@ -76,10 +76,10 @@ test('direct pickups get their own preparation batch, separate from couriers at 
   const [hour] = plan.hoursByDay[0].hours
   assert.deepEqual(hour.locations.map(group => group.orders.map(row => row.number)), [[2], [3]])
   assert.equal(plan.groups.size, 2)
-  assert.equal(plan.schedulesByLocation.size, 1)
-  const site = plan.schedulesByLocation.get('lab')
+  assert.equal(plan.hoursByDay[0].sites.length, 1)
+  const site = plan.hoursByDay[0].sites[0]
   assert.deepEqual(site?.pending.map(row => row.number), [3])
-  assert.deepEqual(site?.days.get('2026-12-08')?.map(({ group }) => group.orders.map(row => row.number)), [[2], [3]])
+  assert.deepEqual(site.shifts.map(({ group }) => group.orders.map(row => row.number)), [[2], [3]])
 })
 
 test('a stock retry reuses the pending operation and only the next confirmed sale receives a fresh ID', () => {

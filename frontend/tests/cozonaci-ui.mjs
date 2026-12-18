@@ -31,8 +31,9 @@ before(async () => {
 })
 after(async () => browser?.close())
 
-async function dashboard(t, role, query = '') {
-  const page = await browser.newPage()
+async function dashboard(t, role, query = '', fixture = {}) {
+  const page = await browser.newPage(fixture.context)
+  if (fixture.time) await page.clock.install({ time: fixture.time })
   t.after(() => page.close())
   page.setDefaultTimeout(2500)
   const admin = role === 'ADMIN'
@@ -65,10 +66,11 @@ async function dashboard(t, role, query = '') {
       locationId, locationName: locationId === 'lab' ? 'LABORATOR' : 'NORD', pickupDay, pickupTime: '10:00',
       items: [{ ...product, quantity: 1 }], deliveredAt: i === 3 ? pickupDay : null,
     }))
-    return route.fulfill({ json: {
+    const data = {
       admin, role, ownLocationId, locations, orders, catalog: [product], freeShipments: [], version: 'v1',
       balances: locations.map(({ id }, i) => ({ ...product, locationId: id, quantity: 12 + i, soldSinceSet: 1 })),
-    } })
+    }
+    return route.fulfill({ json: fixture.bootstrap?.(data, url.searchParams) ?? data })
   })
   await page.goto('https://cozonaci.test/' + (admin ? 'admin' : 'cozonaci') + query)
   await page.evaluate(([userRole, locationId]) => {
@@ -79,6 +81,81 @@ async function dashboard(t, role, query = '') {
   await page.locator('section:visible').first().waitFor()
   return { page, requests }
 }
+
+test('free shipment above the days warns for each deficit and can be confirmed', async t => {
+  const ncsr = { key: 'ncsr', name: 'NCSR', size: 'large' }
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    context: { viewport: { width: 390, height: 844 } },
+    bootstrap: data => ({ ...data, orders: [], catalog: [ncsr, ...data.catalog],
+      balances: [{ ...ncsr, locationId: 'lab', quantity: 3 }] }),
+  })
+  const panel = page.locator('#cozonac-dispatch')
+  const open = panel.getByRole('button', { name: 'Trimite lot la liber', exact: true })
+  await open.waitFor()
+  assert.equal(await panel.locator('button').first().textContent(), 'Trimite lot la liber')
+  await open.click()
+  await panel.getByRole('button', { name: 'NORD' }).click()
+  await panel.getByRole('button', { name: 'NCSR' }).click()
+  await panel.getByLabel('Cantitate NCSR').fill('3')
+  assert.equal(await panel.getByRole('alert').count(), 0)
+  await panel.getByLabel('Cantitate NCSR').fill('5')
+  await panel.getByRole('button', { name: 'Nucă' }).click()
+  await panel.getByLabel('Cantitate Nucă').fill('1')
+  const alert = panel.getByRole('alert')
+  assert.match(await alert.innerText(), /NCSR.*-2 buc/)
+  assert.match(await alert.innerText(), /Nucă.*-1 buc/)
+  await panel.getByLabel('Cantitate Nucă').fill('0')
+  assert.doesNotMatch(await alert.innerText(), /Nucă/)
+  const dispatches = () => requests.filter(req => req.path.endsWith('/dispatch'))
+  assert.equal(dispatches().length, 0)
+  await panel.getByRole('button', { name: 'Confirmă expedierea' }).click()
+  await page.getByText('Lotul la liber a fost trimis.').waitFor()
+  assert.equal(dispatches().length, 1)
+  const { requestId, ...body } = dispatches()[0].body
+  assert.ok(requestId)
+  assert.deepEqual(body, { locationId: 'shop', ids: [], freeItems: [{ ...ncsr, quantity: 5 }], confirmedDeficits: { ncsr: -2 } })
+})
+
+test('both dispatch views keep pending and printed orders under their Romanian calendar day across midnight', async t => {
+  const { page } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    time: new Date('2026-12-18T21:59:40Z'), context: { timezoneId: 'America/New_York' },
+    bootstrap: (data, params) => ({ ...data, orders: [20, 17, 18, 19, 16].map(day => ({
+      ...data.orders[2], id: String(day), number: day, pickupDay: '2026-12-' + day,
+      preparedAt: day === 18 ? 'ready' : null, sentAt: day === 17 ? 'sent' : null, printedAt: day === 17 ? 'printed' : null,
+    })).filter(order => (params.has('dispatchHistory') || order.pickupDay >= params.get('from')) && order.pickupDay <= params.get('to')) }),
+  })
+  const panel = page.locator('#cozonac-dispatch')
+  const dates = () => panel.locator('h3 time').evaluateAll(nodes => nodes.map(node => node.dateTime))
+  const past = panel.getByRole('tab', { name: 'Zile anterioare' })
+  const upcoming = panel.getByRole('tab', { name: 'Azi și următoarele zile' })
+  const day = number => panel.getByRole('button', { name: new RegExp(number + ' decembrie') })
+  await day(18).waitFor()
+  assert.equal(await upcoming.getAttribute('aria-selected'), 'true')
+  assert.deepEqual(await dates(), ['2026-12-18', '2026-12-19', '2026-12-20'])
+  await day(18).click()
+  assert.match(await day(18).innerText(), /1 comandă · 1 cozonac/)
+  assert.equal(await panel.getByText('10:00–11:00').count(), 0)
+  await past.click()
+  await day(17).waitFor()
+  assert.deepEqual(await dates(), ['2026-12-17', '2026-12-16'])
+  await day(17).click()
+  await panel.getByText('NORD', { exact: true }).filter({ visible: true }).waitFor()
+  await panel.getByText('10:00–11:00').click()
+  await panel.getByRole('button', { name: /NORD/ }).click()
+  assert.match(await panel.getByRole('group', { name: 'Comanda #17C' }).innerText(), /Trimis și printat/)
+  await day(17).click()
+  await upcoming.click()
+  await page.clock.fastForward(35000)
+  await panel.getByRole('button', { name: /19 decembrie.*Astăzi/ }).waitFor()
+  assert.deepEqual(await dates(), ['2026-12-19', '2026-12-20'])
+  await past.click()
+  await day(18).waitFor()
+  assert.deepEqual(await dates(), ['2026-12-18', '2026-12-17', '2026-12-16'])
+  await panel.getByRole('button', { name: 'Pe locații' }).click()
+  await day(18).click()
+  await panel.getByRole('button', { name: /10:00–11:00/ }).click()
+  assert.match(await panel.getByRole('group', { name: 'Comanda #18C' }).innerText(), /Pregătit/)
+})
 
 test('admin deep links cannot open editing, production, dispatch or handover controls', async t => {
   const { page, requests } = await dashboard(t, 'ADMIN', '?new=1&cake=abc&protocol=1&edit=0')

@@ -5,13 +5,17 @@ import api, { orderEditAuthorization } from '../../services/api'
 import type { CozonacAdminPanelProps, CozonacItem, CozonacOrder } from './types'
 import {
   deliveryDraft, dispatchSchedule, isLabPickup, MAX_DISPATCH_ORDERS, productionPlan, requestId as createRequestId,
-  stockItems, sumItems, type Group,
+  shiftDay, stockItems, sumItems, type Group,
 } from './schedule'
 import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
-import { openPdf } from './cozonacApi'
+import { openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacItems from './CozonacItems'
-import { getTodayString } from '../../utils/date'
+
+const dispatchTabs = [
+  { id: 'upcoming', label: 'Azi și următoarele zile' },
+  { id: 'past', label: 'Zile anterioare' },
+] as const
 
 const CozonacReports = lazy(() => import('./CozonacReports'))
 const count = (items: CozonacItem[]) => items.reduce((total, item) => total + item.quantity, 0)
@@ -33,17 +37,22 @@ export function ShippingStatus({ order }: { order: CozonacOrder }) {
   return <span className={`${pill} ${stage.color}`}>{stage.label}</span>
 }
 
-export default function CozonacAdminPanel({ admin, data, refresh, from, to, locationId }: CozonacAdminPanelProps) {
+export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboard, today, from, to, locationId }: CozonacAdminPanelProps) {
   const { hash } = useLocation()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [groupFeedback, setGroupFeedback] = useState<{ id: string; error: string }>()
   const [groupId, setGroupId] = useState('')
+  const [extras, setExtras] = useState<Record<string, string>>({})
   const [free, setFree] = useState<Record<string, string>>({})
+  const [freeOpen, setFreeOpen] = useState(false)
   const [freeDestination, setFreeDestination] = useState('')
   const [freeProductKey, setFreeProductKey] = useState('')
   const [reportsOpen, setReportsOpen] = useState(false)
+  const [tab, setTab] = useState<typeof dispatchTabs[number]['id']>('upcoming')
+  const [historyCursor, setHistoryCursor] = useState('')
+  const [openDays, setOpenDays] = useState<Record<string, boolean>>({})
   const [openHours, setOpenHours] = useState<string[]>([])
   const [dispatchView, setDispatchView] = useState<'hours' | 'locations'>('hours')
   const [deliverySelection, setDeliverySelection] = useState<Record<string, string>>({})
@@ -61,16 +70,31 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
   const { products, productsByKey, demand, lab, deficits } = useMemo(
     () => productionPlan(data.catalog, data.orders, data.balances), [data],
   )
-  const today = getTodayString()
-  const { groups, hoursByDay, schedulesByLocation, outsidePeriod } = useMemo(() => {
-    // The API also returns earlier handovers that still count towards production demand.
-    const orders = admin ? [] : data.orders.filter(order => order.pickupDay >= from && order.pickupDay <= to)
-    return { ...dispatchSchedule(orders, locationId, today), outsidePeriod: data.orders.length - orders.length }
-  }, [admin, data.orders, from, to, locationId, today])
+  const past = tab === 'past'
+  const yesterday = shiftDay(today, -1)
+  const history = useCozonacBootstrap(false, past && dispatchOpen && !admin ? historyCursor || yesterday : '', yesterday, true)
+  const nextDay = history.data?.nextDay
+  async function refresh() {
+    await Promise.all([refreshDashboard(), history.refresh()])
+  }
+
+  const { groups, hoursByDay } = useMemo(() => {
+    // The main dashboard normally starts today. Load older orders only on demand,
+    // keeping historical demand out of the selected production period.
+    const source = past ? history.data?.orders ?? [] : data.orders
+    const orders = admin ? [] : source.filter(order => past
+      ? order.pickupDay < today
+      : order.pickupDay >= today && order.pickupDay >= from && order.pickupDay <= to)
+    return dispatchSchedule(orders, locationId, today)
+  }, [admin, data.orders, history.data, past, from, to, locationId, today])
   const freeSite = stores.find(site => site.id === freeDestination)
   const freeProduct = productsByKey.get(freeProductKey)
-  const freeGroup: Group | undefined = freeSite ? { id: 'free', locationId: freeSite.id, locationName: freeSite.name, orders: [] } : undefined
-  const active = groupId === 'free' ? freeGroup : groups.get(groupId)
+  const freeLot = stockItems(products, free)
+  const shortages = freeLot.flatMap(({ key, name, quantity }) => {
+    const stock = lab.get(key) ?? 0
+    return stock < quantity ? [{ key, name, stock, quantity, balance: stock - quantity }] : []
+  })
+  const active = groups.get(groupId)
   const preparedOrders = active?.orders.filter(order => !order.sentAt && order.preparedAt) ?? []
   const preparedTotals = sumItems(preparedOrders.flatMap(order => order.items))
   const localAvailability = new Map(data.balances.filter(stock => stock.locationId === active?.locationId).map(stock => [stock.key, stock.quantity]))
@@ -141,16 +165,27 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
 
   function chooseGroup(group: Group) {
     setGroupId(group.id === groupId ? '' : group.id)
-    setFree({})
+    setExtras({})
   }
 
-  async function postWithRequestId(path: string, payload: object) {
+  async function postWithRequestId(path: string, payload: object, confirmedDeficits?: Record<string, number>) {
     const fingerprint = JSON.stringify([path, payload])
     const requestId = requestKeys.current.get(fingerprint) ?? createRequestId()
     requestKeys.current.set(fingerprint, requestId)
-    const { data: result } = await api.post<{ id: string }>(`/cozonaci/${path}`, { ...payload, requestId }, orderEditAuthorization())
+    const { data: result } = await api.post<{ id: string }>(`/cozonaci/${path}`, { ...payload, requestId, confirmedDeficits }, orderEditAuthorization())
     requestKeys.current.delete(fingerprint)
     return result
+  }
+
+  async function sendFreeLot() {
+    if (!freeSite || !freeLot.length) return
+    const confirmed = Object.fromEntries(shortages.map(row => [row.key, row.balance]))
+    try {
+      await postWithRequestId('dispatch', { ids: [], locationId: freeSite.id, freeItems: freeLot }, confirmed)
+      setFree({})
+    } finally {
+      await refresh()
+    }
   }
 
   async function setPrepared(ids: string[], prepared: boolean) {
@@ -175,11 +210,11 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
   async function send(allocate: boolean) {
     if (!active || active.orders.some(isLabPickup)) return
     const path = allocate ? 'allocate' : 'dispatch'
-    const freeItems = allocate ? [] : stockItems(products, free)
+    const freeItems = allocate ? [] : stockItems(products, extras)
     const ids = preparedOrders.map(order => order.id).sort()
     await postWithRequestId(path, { ids, locationId: active.locationId, freeItems })
     if (!allocate && preparedOrders.length) selectDeliveryOrders(preparedOrders, true)
-    setFree({})
+    setExtras({})
     await refresh()
   }
 
@@ -286,8 +321,8 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
             <summary className="cursor-pointer text-sm font-semibold">Adaugă cozonaci la liber în lot</summary>
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               {products.map(product => <label key={product.key} className="text-sm font-semibold">{product.name}
-                <input className={input} type="number" min="0" step="1" value={free[product.key] ?? ''}
-                  onChange={event => setFree({ ...free, [product.key]: event.target.value })} />
+                <input className={input} type="number" min="0" step="1" value={extras[product.key] ?? ''}
+                  onChange={event => setExtras({ ...extras, [product.key]: event.target.value })} />
               </label>)}
             </div>
           </details>}
@@ -316,6 +351,55 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
       }}>
         <summary className={categoryHeading}><h2 className="inline">Pregătire și expediere</h2></summary>
         <div className={`${categoryBody} space-y-4`} tabIndex={0} role="region" aria-label="Pregătire și expediere">
+        {stores.length > 0 && <div>
+          <button type="button" className={primary} aria-expanded={freeOpen} aria-controls="cozonac-free-lot"
+            onClick={() => setFreeOpen(open => !open)}>Trimite lot la liber</button>
+          <div id="cozonac-free-lot" hidden={!freeOpen} className="mt-3 space-y-3 rounded-xl border border-secondary/15 p-3">
+            <div role="group" aria-label="Cofetărie" className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {stores.map(site => {
+                const activeSite = freeDestination === site.id
+                return <button key={site.id} type="button" aria-pressed={activeSite} disabled={busy}
+                  className={`${activeSite ? 'btn-active' : 'btn-neumorphic text-secondary'} min-h-20 break-words rounded-2xl px-3 py-4 font-bold disabled:opacity-50`}
+                  onClick={() => {
+                    if (activeSite) return
+                    setFreeDestination(site.id)
+                    setFree({})
+                    setFreeProductKey('')
+                  }}>{site.name}</button>
+              })}
+            </div>
+            {freeSite && <>
+              <div role="group" aria-label="Sortimente" className="flex flex-wrap gap-2">
+                {products.map(product => <button key={product.key} type="button" aria-pressed={freeProductKey === product.key} disabled={busy}
+                  className={`${freeProductKey === product.key ? 'btn-active' : 'bg-purple-100 text-purple-950'} min-h-11 max-w-full break-words rounded-full px-4 py-2 font-bold`}
+                  onClick={() => setFreeProductKey(product.key)}>
+                  {product.name}{Number(free[product.key]) > 0 ? ` · ${free[product.key]}` : ''}
+                </button>)}
+              </div>
+              {freeProduct && <label className="block max-w-56 text-sm font-bold">
+                Cantitate {freeProduct.name}
+                <input className={input} type="number" min="0" step="1" inputMode="numeric" disabled={busy}
+                  value={free[freeProduct.key] ?? ''} onChange={event => setFree({ ...free, [freeProduct.key]: event.target.value })} />
+              </label>}
+              {shortages.length > 0 && <div role="alert" id="cozonac-free-warning" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                <strong>Stoc insuficient în Laborator</strong>
+                {shortages.map(row => <p key={row.key}>
+                  <strong>{row.name}</strong> · Stoc {row.stock} · Se trimit {row.quantity} · Sold după expediere <strong>{row.balance} buc.</strong>
+                </p>)}
+              </div>}
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" className={primary} disabled={busy || !freeLot.length}
+                  aria-describedby={shortages.length ? 'cozonac-free-warning' : undefined}
+                  onClick={() => void action(sendFreeLot, 'Lotul la liber a fost trimis.', 'free')}>
+                  {shortages.length ? 'Confirmă expedierea' : 'Trimite lotul la liber'}
+                </button>
+                <strong className="text-sm text-secondary">Total {count(freeLot)} buc.</strong>
+              </div>
+              <p className="text-sm text-secondary/80">După trimitere, lotul intră automat în următoarea fișă generată pentru această cofetărie.</p>
+              {feedback('free')}
+            </>}
+          </div>
+        </div>}
         <section className="space-y-2 rounded-xl border border-secondary/15 bg-white p-3" aria-labelledby="delivery-draft-title">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 id="delivery-draft-title" className="font-bold text-secondary">Fișă de livrare</h3>
@@ -348,6 +432,18 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
             </li>)}
           </ul>}
         </section>
+        <div role="tablist" aria-label="Zile de expediere" className="flex border-b border-secondary/15">
+          {dispatchTabs.map(({ id, label }) => <button key={id} type="button" role="tab" id={`tab-${id}`}
+            aria-controls="dispatch-days" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+            className={`min-h-12 border-b-2 px-3 py-2 text-sm font-bold ${tab === id ? 'border-purple-700 text-purple-900' : 'border-transparent text-secondary/80'}`}
+            onClick={() => setTab(id)} onKeyDown={event => {
+              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+              event.preventDefault()
+              const next = past ? 'upcoming' : 'past'
+              setTab(next)
+              document.getElementById(`tab-${next}`)?.focus()
+            }}>{label}</button>)}
+        </div>
         <div role="group" aria-label="Grupare expediere" className="flex flex-wrap gap-2">
           <button type="button" className={dispatchView === 'hours' ? primary : button}
             aria-pressed={dispatchView === 'hours'} onClick={() => setDispatchView('hours')}>Pe ore</button>
@@ -357,96 +453,69 @@ export default function CozonacAdminPanel({ admin, data, refresh, from, to, loca
         <p className="text-sm text-secondary/80">
           Pregătirea, expedierea și retragerea se fac pe loturi de cel mult {MAX_DISPATCH_ORDERS} de comenzi. Alege separat fiecare lot.
         </p>
-        {outsidePeriod > 0 && <p className="text-sm text-secondary/80">
-          Pentru comenzile predate din stoc în afara perioadei selectate, extinde intervalul din filtre.
-        </p>}
-        {!hoursByDay.length && <p className="text-secondary">Nu sunt comenzi pentru filtrele alese.</p>}
-        {dispatchView === 'hours' ? <div className="space-y-5">
-          {hoursByDay.map(({ day, hours }) => <section key={day} aria-label={dateLabel(day)} className="space-y-2">
-            <h3 className="flex flex-wrap items-center gap-2 font-bold text-secondary">
-              <time dateTime={day}>{dateLabel(day)}</time>
-              {day === today && <span className={`${pill} bg-purple-100 text-purple-950`}>Astăzi</span>}
-            </h3>
-            {hours.map(hour => {
-              const expanded = openHours.includes(hour.id)
-              const contentId = `cozonac-hour-${day}-${hour.key || 'none'}`
-              const statuses = new Set(hour.orders.map(stageKey))
-              const quantity = count(hour.totals)
-              return <div key={hour.id} className="rounded-xl border border-secondary/15 bg-white">
-                <div className="flex flex-col gap-1 px-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-                  <button type="button" aria-expanded={expanded} aria-controls={contentId}
-                    className="flex min-h-12 min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg py-2 text-left text-purple-950"
-                    onClick={() => setOpenHours(current => expanded ? current.filter(id => id !== hour.id) : [...current, hour.id])}>
-                    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`size-3 shrink-0 ${expanded ? 'rotate-90' : ''}`}><path d="m6 3 5 5-5 5" /></svg>
-                    <strong className="tabular-nums">{hour.label}</strong>
-                    <span className="max-w-full break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{quantity} {quantity === 1 ? 'cozonac' : 'cozonaci'} · toate locațiile</span>
-                    {shippingStages.filter(stage => statuses.has(stage.key)).map(stage => <span key={stage.key} className={`${pill} ${stage.color}`}>{stage.label}</span>)}
-                    {hour.orders.some(order => order.deliveredAt && !order.sentAt) && <span className={`${pill} bg-amber-100 text-amber-950`}>Predate · de trimis</span>}
-                    <span className="min-w-0 basis-full pl-5 text-sm font-medium text-secondary/80"><CozonacItems items={hour.totals} /></span>
-                  </button>
-                </div>
-                <div hidden={!expanded} id={contentId} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
-                  {expanded && hour.locations.map(group => renderGroup(group, group.locationName))}
-                </div>
-                {feedback(hour.id)}
+        <div id="dispatch-days" role="tabpanel" aria-labelledby={`tab-${tab}`} className="space-y-3">
+          {past && history.error && <p role="alert" className="text-red-900">{history.error}</p>}
+          {past && !history.data && !history.error && <p role="status">Se încarcă zilele anterioare…</p>}
+          {!hoursByDay.length && (!past || history.data) && <p className="text-secondary">Nu sunt comenzi pentru filtrele alese.</p>}
+          {hoursByDay.map(({ day, hours, sites, total, remaining, orderCount }) => {
+            const open = openDays[day] ?? day === today
+            return <section key={day} aria-label={dateLabel(day)} className="rounded-xl border border-secondary/15 bg-primary/60">
+              <h3>
+                <button type="button" aria-expanded={open} aria-controls={`dispatch-${day}`}
+                  className="flex min-h-12 w-full flex-wrap items-center gap-2 rounded-xl p-3 text-left font-bold text-secondary"
+                  onClick={() => setOpenDays(current => ({ ...current, [day]: !open }))}>
+                  <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`size-3 shrink-0 ${open ? 'rotate-90' : ''}`}><path d="m6 3 5 5-5 5" /></svg>
+                  <time dateTime={day}>{dateLabel(day)}</time>
+                  {day === today && <span className={`${pill} bg-purple-100 text-purple-950`}>Astăzi</span>}
+                  <span className="text-sm font-medium">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</span>
+                  <span className={`${pill} ${remaining ? 'bg-orange-100 text-orange-900' : 'bg-emerald-100 text-emerald-900'}`}>
+                    {remaining ? `${remaining} de trimis sau de predat` : 'Finalizat'}
+                  </span>
+                </button>
+              </h3>
+              <div id={`dispatch-${day}`} hidden={!open} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
+                {open && (dispatchView === 'hours' ? hours.map(hour => {
+                  const expanded = openHours.includes(hour.id)
+                  const contentId = `cozonac-hour-${day}-${hour.key || 'none'}`
+                  const statuses = new Set(hour.orders.map(stageKey))
+                  const quantity = count(hour.totals)
+                  return <div key={hour.id} className="rounded-xl border border-secondary/15 bg-white">
+                    <div className="flex flex-col gap-1 px-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                      <button type="button" aria-expanded={expanded} aria-controls={contentId}
+                        className="flex min-h-12 min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg py-2 text-left text-purple-950"
+                        onClick={() => setOpenHours(current => expanded ? current.filter(id => id !== hour.id) : [...current, hour.id])}>
+                        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`size-3 shrink-0 ${expanded ? 'rotate-90' : ''}`}><path d="m6 3 5 5-5 5" /></svg>
+                        <strong className="tabular-nums">{hour.label}</strong>
+                        <span className="max-w-full break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{quantity} {quantity === 1 ? 'cozonac' : 'cozonaci'} · toate locațiile</span>
+                        {shippingStages.filter(stage => statuses.has(stage.key)).map(stage => <span key={stage.key} className={`${pill} ${stage.color}`}>{stage.label}</span>)}
+                        {hour.orders.some(order => order.deliveredAt && !order.sentAt) && <span className={`${pill} bg-amber-100 text-amber-950`}>Predate · de trimis</span>}
+                        {!expanded && <span className="min-w-0 basis-full break-words pl-5 text-sm font-semibold">
+                          {[...new Set(hour.locations.map(group => group.locationName))].join(' · ')}
+                        </span>}
+                        <span className="min-w-0 basis-full pl-5 text-sm font-medium text-secondary/80"><CozonacItems items={hour.totals} /></span>
+                      </button>
+                    </div>
+                    <div hidden={!expanded} id={contentId} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
+                      {expanded && hour.locations.map(group => renderGroup(group, group.locationName))}
+                    </div>
+                    {feedback(hour.id)}
+                  </div>
+                }) : sites.map(site => (
+                  <section key={site.id} aria-label={site.name} className="space-y-2 rounded-xl border border-secondary/15 p-3">
+                    <h4 className="font-bold text-secondary">{site.name}</h4>
+                    <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-secondary/80">{site.pending.length
+                      ? <><span>De trimis</span><CozonacItems items={sumItems(site.pending.flatMap(order => order.items))} /></>
+                      : 'Nicio expediere în așteptare'}</p>
+                    {site.shifts.map(({ group, label }) => renderGroup(group, label, true))}
+                  </section>
+                )))}
               </div>
-            })}
-          </section>)}
-        </div> : <div className="space-y-5">
-          {[...schedulesByLocation].sort(([, a], [, b]) => a.name.localeCompare(b.name, 'ro')).map(([id, site]) => (
-            <section key={id} aria-label={site.name} className="space-y-3 rounded-xl border border-secondary/15 p-3">
-              <div>
-                <h3 className="font-bold text-secondary">{site.name}</h3>
-                <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-secondary/80">{site.pending.length
-                  ? <><span>De trimis</span><CozonacItems items={sumItems(site.pending.flatMap(order => order.items))} /></>
-                  : 'Nicio expediere în așteptare'}</p>
-              </div>
-              {[...site.days].map(([day, shifts]) => <div key={day} className="space-y-2">
-                <h4 className="text-sm font-bold text-purple-950"><time dateTime={day}>{dateLabel(day)}</time></h4>
-                {shifts.map(({ group, label }) => renderGroup(group, label, true))}
-              </div>)}
             </section>
-          ))}
-        </div>}
-        {stores.length > 0 && <details className="rounded-xl border border-secondary/15 p-3">
-          <summary className="cursor-pointer text-sm font-bold text-secondary">Trimite un lot doar la liber</summary>
-          <div className="mt-3 space-y-3">
-            <div role="group" aria-label="Cofetărie" className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              {stores.map(site => {
-                const activeSite = groupId === 'free' && freeDestination === site.id
-                return <button key={site.id} type="button" aria-pressed={activeSite} disabled={busy}
-                  className={`${activeSite ? 'btn-active' : 'btn-neumorphic text-secondary'} min-h-20 break-words rounded-2xl px-3 py-4 font-bold disabled:opacity-50`}
-                  onClick={() => {
-                    if (activeSite) return
-                    setFreeDestination(site.id)
-                    setGroupId('free')
-                    setFree({})
-                    setFreeProductKey('')
-                  }}>{site.name}</button>
-              })}
-            </div>
-            {groupId === 'free' && freeSite && <>
-              <div role="group" aria-label="Sortimente" className="flex flex-wrap gap-2">
-                {products.map(product => <button key={product.key} type="button" aria-pressed={freeProductKey === product.key} disabled={busy}
-                  className={`${freeProductKey === product.key ? 'btn-active' : 'bg-purple-100 text-purple-950'} min-h-11 max-w-full break-words rounded-full px-4 py-2 font-bold`}
-                  onClick={() => setFreeProductKey(product.key)}>
-                  {product.name}{Number(free[product.key]) > 0 ? ` · ${free[product.key]}` : ''}
-                </button>)}
-              </div>
-              {freeProduct && <label className="block max-w-56 text-sm font-bold">
-                Cantitate {freeProduct.name}
-                <input className={input} type="number" min="0" step="1" inputMode="numeric" disabled={busy}
-                  value={free[freeProduct.key] ?? ''} onChange={event => setFree({ ...free, [freeProduct.key]: event.target.value })} />
-              </label>}
-              <div className="flex flex-wrap items-center gap-3">
-                <button className={primary} disabled={busy || !stockItems(products, free).length} onClick={() => void action(() => send(false), 'Lotul la liber a fost trimis.')}>Trimite lotul la liber</button>
-                <strong className="text-sm text-secondary">Total {count(stockItems(products, free))} buc.</strong>
-              </div>
-              <p className="text-sm text-secondary/80">După trimitere, lotul intră automat în următoarea fișă generată pentru această cofetărie.</p>
-              {feedback('free')}
-            </>}
-          </div>
-        </details>}
+          })}
+          {past && nextDay && <button type="button" className={button} onClick={() => setHistoryCursor(nextDay)}>
+            Încarcă zile mai vechi
+          </button>}
+        </div>
         </div>
       </details>}
 

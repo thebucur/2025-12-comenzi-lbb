@@ -75,7 +75,8 @@ router.get('/bootstrap', async (req, res) => {
   try {
     const period = cozonacPeriod(req.query.from, req.query.to)
     const version = queryString(req.query.version, 64)
-    const result = await prisma.$transaction(tx => cozonacBootstrap(tx, user.id, admin, period, version),
+    const history = req.query.dispatchHistory === 'true' && isLaboratory(user)
+    const result = await prisma.$transaction(tx => cozonacBootstrap(tx, user.id, admin, period, version, history),
       { isolationLevel: 'RepeatableRead' })
     res.set('Cache-Control', 'no-store')
     if (!result) return res.status(204).end()
