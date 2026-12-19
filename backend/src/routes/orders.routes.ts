@@ -1,7 +1,7 @@
 import { Request, Response, Router } from 'express'
 import { createOrder, getOrder, listOrders, getNextOrderNumber, getUserOrders, getMyStaffNames, updateMyStaffNames, getDeliveryLocations } from '../controllers/orders.controller'
 import { generatePDF } from '../services/pdf.service'
-import { sendOrderEmail, getDevCcEmail } from '../services/email.service'
+import { sendOrderEmail, getDevCcEmail, getConfiguredRecipientEmail } from '../services/email.service'
 import prisma from '../lib/prisma'
 import fs from 'fs'
 import { authenticateOrderEditor, requireOperator, requireOrderAdmin, requireOwnOrder, requireOrderAccess } from '../middleware/order-edit-session'
@@ -23,25 +23,6 @@ router.get('/:id/print', requireOperator, requireOwnOrder, (req, res) => serveOr
 router.get('/:id', requireOrderAccess, getOrder)
 router.get('/', requireOrderAdmin, listOrders)
 
-const FALLBACK_EMAIL = process.env.ORDER_RECIPIENT_EMAIL || ''
-
-async function getConfiguredRecipientEmail(): Promise<string> {
-  try {
-    const config = await prisma.globalConfig.findUnique({
-      where: { category_key: { category: 'pdfSettings', key: 'settings' } },
-    })
-    if (config && config.value && typeof config.value === 'object') {
-      const val = config.value as Record<string, unknown>
-      if (typeof val.recipientEmail === 'string' && val.recipientEmail) {
-        return val.recipientEmail.trim()
-      }
-    }
-  } catch (err) {
-    console.error('[Email] Eroare la citirea recipientEmail din config:', err)
-  }
-  return FALLBACK_EMAIL
-}
-
 router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
   let temporaryPdf: string | undefined
   try {
@@ -58,7 +39,7 @@ router.post('/:id/generate-pdf', requireOrderAccess, async (req, res) => {
     })
 
     const targetEmail = await getConfiguredRecipientEmail()
-    const willSendEmail = shouldSendEmail === true && !!targetEmail && /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(targetEmail)
+    const willSendEmail = shouldSendEmail === true && !!targetEmail
 
     let emailSent = false
     let emailError: string | undefined

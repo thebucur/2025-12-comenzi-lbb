@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import test from 'node:test'
+import express from 'express'
+import { google } from 'googleapis'
+import { cozonacUser } from './cozonac-fixtures'
+
+test('live cozonac totals, stock, print snapshots and order access', async t => {
+  const product = { key: 'ncsr', name: 'NCSR', size: 'large' }
+  const manual = { key: 'custom:small:mar', name: 'Măr și scorțișoară', size: 'small' }
+  const date = '2026-12-19'
+  const tomorrow = '2026-12-20'
+  const order = (id: string, quantity: number, sent: boolean, locationId = 'shop', pickupDay = date, item = product) => ({
+    id, number: Number(id), clientName: 'Test', createdById: 'owner', method: 'pickup', locationId, locationName: 'Test',
+    pickupDay, pickupTime: sent ? '11:00' : '13:00', deliveredAt: null as Date | null, sentAt: sent ? new Date() : null,
+    items: [{ ...item, quantity }],
+  })
+  const orders = [
+    order('1', 80, true), order('2', 10, false, 'other-shop'), order('3', 10, false),
+    order('4', 6, false, 'lab', tomorrow, manual), order('5', 50, false, 'shop', '2026-12-18'),
+  ]
+  orders[3].deliveredAt = new Date()
+  const stock = [{ ...product, quantity: 3 }, { ...manual, quantity: -2 }]
+  let recipientEmail = 'printer@example.invalid'
+  const tx = {
+    cozonacOrder: {
+      findMany: async ({ where: { pickupDay } }: any) => orders.filter(row => pickupDay.in
+        ? pickupDay.in.includes(row.pickupDay) : row.pickupDay >= pickupDay.gte && row.pickupDay <= pickupDay.lte),
+      findUnique: async ({ where }: any) => orders.find(row => row.id === where.id),
+    },
+    cozonacBalance: { findMany: async () => stock },
+    globalConfig: { findUnique: async () => ({ value: { recipientEmail } }) },
+  }
+  const singleton = globalThis as typeof globalThis & { prisma: unknown }
+  const previous = singleton.prisma
+  const env = process.env
+  process.env = { ...env, GMAIL_SENDER: 'test@example.invalid', GMAIL_CLIENT_ID: 'test', GMAIL_CLIENT_SECRET: 'test', GMAIL_REFRESH_TOKEN: 'test' }
+  singleton.prisma = { ...tx, $connect: async () => {}, $disconnect: async () => {}, $transaction: (fn: any) => fn(tx) }
+  t.after(() => { singleton.prisma = previous; process.env = env })
+  const messages: string[] = []
+  let fail = false
+  t.mock.method(google, 'gmail', () => ({ users: { messages: { send: async ({ requestBody }: any) => {
+    if (fail) throw new Error('Rejected')
+    messages.push(Buffer.from(requestBody.raw, 'base64url').toString())
+  } } } }))
+  const { default: router } = await import('../src/routes/cozonac-overview.routes')
+  const app = express().use(express.json()).use((req, _res, next) => {
+    req.user = cozonacUser(req.header('x-test-user')!)
+    next()
+  }).use(router)
+  app.post('/dispatch', (_req, res) => { orders[1].sentAt = new Date(); res.json({}) })
+  app.post('/orders', (_req, res) => { orders.push(order('6', 5, false, 'other-shop')); res.json({}) })
+  const server = app.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const request = (path: string, body?: object, user = 'laboratory') =>
+    fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + path, {
+      method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      headers: { 'x-test-user': user, 'Content-Type': 'application/json' },
+    })
+  const range = '&from=' + date + '&to=' + tomorrow
+  const daily = '/overview?kind=daily' + range
+  const day = daily + '&days=' + date
+  assert.equal((await request(day, undefined, 'shop')).status, 403)
+  assert.equal((await request(daily + '&days=2026-12-21')).status, 400)
+  const first = await (await request(day)).json()
+  assert.deepEqual(first.groups[0].totals, [100, 80])
+  const waiting = request(day + '&cursor=' + first.cursor + '&version=' + first.version)
+  await request('/dispatch', {})
+  const second = await (await waiting).json()
+  assert.deepEqual(second.groups[0].rows[0].values, [100, 90])
+  await request('/orders', {})
+  const third = await (await request(day)).json()
+  assert.deepEqual(third.groups[0].totals, [105, 90])
+  const both = await (await request(day + ',' + tomorrow)).json()
+  assert.deepEqual(both.groups.map((g: any) => g.totals), [[105, 90], [6, 0]])
+  assert.equal(both.groups[1].rows[0].name, manual.name)
+  const total = await (await request(daily)).json()
+  assert.deepEqual(total.groups[0].totals, [111, 90])
+  const plan = await (await request('/overview?kind=production' + range)).json()
+  assert.deepEqual(plan.groups.map((g: any) => g.totals), [[15, 3, 12, 0], [0, -2, 2, 0]])
+  assert.equal((await request('/print', first)).status, 409)
+  assert.equal((await request('/print', both, 'shop')).status, 403)
+  const printOrder = { kind: 'order', id: '1' }
+  assert.equal((await request('/print', printOrder, 'other-shop')).status, 404)
+  assert.equal(messages.length, 0)
+  for (const payload of [both, total, plan, printOrder]) {
+    const response = await request('/print', { ...payload, recipientEmail: 'ignore@example.invalid' }, payload === printOrder ? 'shop' : 'admin')
+    assert.deepEqual(await response.json(), { emailSent: true })
+  }
+  assert.equal(messages.length, 4)
+  for (const message of messages) {
+    assert.match(message, /To: printer@example\.invalid/)
+    assert.doesNotMatch(message, /ignore@example/)
+    assert.match(message, /filename="[^"]+\.pdf"\r\n\r\nJVBER/)
+  }
+  recipientEmail = 'invalid'
+  assert.equal((await request('/print', plan)).status, 422)
+  recipientEmail = 'printer@example.invalid'
+  fail = true
+  assert.equal((await request('/print', plan)).status, 502)
+  assert.equal(messages.length, 4)
+})

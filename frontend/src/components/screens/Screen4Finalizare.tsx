@@ -302,8 +302,8 @@ function Screen4Finalizare() {
       
       const parts: string[] = [`Comanda #${orderNumber} a fost trimisă cu succes!`]
       if (pdfSettings.sendEmail) {
-        if (pdfData.emailSent === false && pdfData.emailError) {
-          parts.push(`Email netrimis: ${pdfData.emailError}`)
+        if (pdfData.emailSent !== true) {
+          parts.push(pdfData.emailError || 'Trimiterea la print nu a fost confirmată.')
         } else {
           parts.push('Emailul cu PDF a fost trimis.')
         }

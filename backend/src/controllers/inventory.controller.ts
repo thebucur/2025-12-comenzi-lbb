@@ -1,7 +1,7 @@
 import { Request, Response } from 'express'
 import prisma from '../lib/prisma'
 import { generateInventoryPDF as generateInventoryPDFService } from '../services/pdf.service'
-import { sendInventoryEmail, getDevCcEmail } from '../services/email.service'
+import { sendInventoryEmail, getDevCcEmail, getConfiguredRecipientEmail } from '../services/email.service'
 import path from 'path'
 import fs from 'fs'
 import { normalizeDateBucharest, getBucharestToday } from '../utils/date'
@@ -308,25 +308,6 @@ export const getInventoryById = async (req: Request, res: Response) => {
 }
 
 // Generate PDF for existing inventory
-const FALLBACK_EMAIL = 'abucur@gmail.com'
-
-async function getConfiguredRecipientEmail(): Promise<string> {
-  try {
-    const config = await prisma.globalConfig.findUnique({
-      where: { category_key: { category: 'pdfSettings', key: 'settings' } },
-    })
-    if (config && config.value && typeof config.value === 'object') {
-      const val = config.value as Record<string, unknown>
-      if (typeof val.recipientEmail === 'string' && val.recipientEmail) {
-        return val.recipientEmail
-      }
-    }
-  } catch (err) {
-    console.error('[Email] Eroare la citirea recipientEmail din config:', err)
-  }
-  return FALLBACK_EMAIL
-}
-
 export const generateInventoryPDF = async (req: Request, res: Response) => {
   try {
     const { id } = req.params
@@ -379,16 +360,18 @@ export const generateInventoryPDF = async (req: Request, res: Response) => {
         emailSent = true
         console.log(`[Email] Trimis cu succes inventar ${inventory.username}-${dateStr} către ${recipientEmail}${ccEmail ? ` (CC: ${ccEmail})` : ''}`)
       } catch (err) {
-        emailError = err instanceof Error ? err.message : String(err)
+        emailError = 'Trimiterea inventarului la print a eșuat. Verifică setările de e-mail.'
         console.error(`[Email] Eroare inventar ${inventory.username}-${inventory.date.toISOString().slice(0, 10)}:`, emailError, err)
       }
+    } else if (shouldSendEmail === true) {
+      emailError = 'Adresa de print nu este configurată corect.'
     }
 
     res.json({
       success: true,
       pdfPath,
       emailQueued: willSendEmail,
-      emailSent: willSendEmail ? emailSent : undefined,
+      emailSent: shouldSendEmail === true ? emailSent : undefined,
       emailError: emailError ?? undefined,
     })
   } catch (error) {

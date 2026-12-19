@@ -7,6 +7,7 @@ import { initializeAccounts } from './services/initial-admin'
 import { checkPrivateFile, privateFiles } from './middleware/private-files'
 import prisma from './lib/prisma'
 import ordersRoutes from './routes/orders.routes'
+import cozonacOverviewRoutes from './routes/cozonac-overview.routes'
 import cozonacOrdersRoutes from './routes/cozonac-orders.routes'
 import cozonacOperationsRoutes from './routes/cozonac-operations.routes'
 import cozonacReportsRoutes from './routes/cozonac-reports.routes'
@@ -269,7 +270,7 @@ app.get('/api/version', (_req, res) => {
 
 // Routes
 app.use('/api/orders', ordersRoutes)
-app.use('/api/cozonaci', authenticateOrderEditor, cozonacOrdersRoutes, cozonacOperationsRoutes, cozonacReportsRoutes)
+app.use('/api/cozonaci', authenticateOrderEditor, cozonacOverviewRoutes, cozonacOrdersRoutes, cozonacOperationsRoutes, cozonacReportsRoutes)
 app.use('/api/upload', uploadRoutes)
 app.use('/api/reports', reportsRoutes)
 app.use('/api/admin', adminRoutes)

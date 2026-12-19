@@ -58,9 +58,15 @@ for (const engine of [chromium, webkit]) {
     }
     const last = page.getByRole('heading', { name: 'Rapoarte', exact: true })
     const first = page.getByRole('heading', { name: 'Cozonaci', exact: true })
-    for (const viewport of [{ width: 360, height: 540 }, { width: 812, height: 375 }]) {
+    for (const viewport of [{ width: 360, height: 540 }, { width: 812, height: 375 }, { width: 1280, height: 720 }]) {
       await page.setViewportSize(viewport)
       assert.ok(await menu.evaluate(el => el.clientHeight >= el.scrollHeight - 1), 'nested vertical scroller')
+      const top = await dispatch.evaluate(el => {
+        el.scrollIntoView({ block: 'start' })
+        window.scrollBy(0, 120)
+        return el.querySelector('summary').getBoundingClientRect().top
+      })
+      assert.ok(Math.abs(top) < 2, 'the section title and collapse control must stay at the top')
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
       assert.ok(await last.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().top >= 0))
       await page.evaluate(() => window.scrollTo(0, 0))

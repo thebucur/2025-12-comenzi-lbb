@@ -189,8 +189,8 @@ function InventoryView() {
       const res = await api.post(`/inventory/${inventory.id}/generate-pdf`, { sendEmail: true })
       const dateStr = toBucharestDateString(inventory.date)
       const data = res.data as { emailSent?: boolean; emailError?: string }
-      if (data.emailSent === false && data.emailError) {
-        setPrintResult({ type: 'error', message: `Email netrimis: ${data.emailError}` })
+      if (data.emailSent !== true) {
+        setPrintResult({ type: 'error', message: data.emailError || 'Trimiterea inventarului la print nu a fost confirmată.' })
       } else {
         setPrintResult({ type: 'success', message: `Inventarul ${inventory.username} din ${dateStr} a fost trimis pe email cu succes!` })
       }

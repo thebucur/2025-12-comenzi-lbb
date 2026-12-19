@@ -10,6 +10,8 @@ import {
 import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
 import { openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
+import CozonacPrint from './CozonacPrint'
+import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
 
 const dispatchTabs = [
@@ -49,6 +51,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
   const [freeOpen, setFreeOpen] = useState(false)
   const [freeDestination, setFreeDestination] = useState('')
   const [freeProductKey, setFreeProductKey] = useState('')
+  const [productionOpen, setProductionOpen] = useState(false)
   const [reportsOpen, setReportsOpen] = useState(false)
   const [tab, setTab] = useState<typeof dispatchTabs[number]['id']>('upcoming')
   const [historyCursor, setHistoryCursor] = useState('')
@@ -67,12 +70,13 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
 
   const sites = data.locations
   const stores = sites.filter(site => site.id !== 'lab')
-  const { products, productsByKey, demand, lab, deficits } = useMemo(
+  const { products, productsByKey, lab, deficits } = useMemo(
     () => productionPlan(data.catalog, data.orders, data.balances), [data],
   )
+  const validRange = !!from && !!to && from <= to
   const past = tab === 'past'
   const yesterday = shiftDay(today, -1)
-  const history = useCozonacBootstrap(false, past && dispatchOpen && !admin ? historyCursor || yesterday : '', yesterday, true)
+  const history = useCozonacBootstrap(false, past && dispatchOpen && !admin && validRange ? historyCursor || yesterday : '', yesterday, true)
   const nextDay = history.data?.nextDay
   async function refresh() {
     await Promise.all([refreshDashboard(), history.refresh()])
@@ -292,6 +296,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
               <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
               <CozonacItems items={order.items} />
               <ShippingStatus order={order} />
+              <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
               {order.deliveredAt && !order.sentAt && <span className={`${pill} bg-amber-100 text-amber-950`}>Predată · de trimis</span>}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
               {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
@@ -346,7 +351,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
         {deficits.map(row => <p key={`${row.locationId}/${row.key}`}>{sites.find(site => site.id === row.locationId)?.name ?? row.locationId} · {row.name} · {Math.abs(row.quantity)} buc. peste stoc</p>)}
       </section>}
 
-      {!admin && <details id="cozonac-dispatch" open={dispatchOpen} className={`${categoryCard} scroll-mt-4`} onToggle={event => {
+      {!admin && <details id="cozonac-dispatch" hidden={!validRange} open={dispatchOpen} className={`${categoryCard} scroll-mt-4`} onToggle={event => {
         if (event.currentTarget === event.target) setDispatchOpen(event.currentTarget.open)
       }}>
         <summary className={categoryHeading}><h2 className="inline">Pregătire și expediere</h2></summary>
@@ -519,23 +524,12 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
         </div>
       </details>}
 
-      <details className={categoryCard}>
+      <details className={categoryCard} onToggle={event => {
+        if (event.currentTarget === event.target) setProductionOpen(event.currentTarget.open)
+      }}>
         <summary className={categoryHeading}><h2 className="inline">Necesar de producție</h2></summary>
-        <div className={categoryBody} tabIndex={0} role="region" aria-label="Necesar de producție">
-        <div className="grid gap-3 md:grid-cols-2">
-          {(['large', 'small'] as const).map(size => {
-            const rows = products.filter(product => product.size === size).map(product => ({ ...product, needed: demand.get(product.key) ?? 0, stock: lab.get(product.key) ?? 0 })).filter(row => row.needed || row.stock)
-            const missing = rows.reduce((total, row) => total + Math.max(0, row.needed - row.stock), 0)
-            const surplus = rows.reduce((total, row) => total + Math.max(0, row.stock - row.needed), 0)
-            return <div key={size} className="rounded-xl border border-secondary/15 p-3">
-              <h3 className="font-bold text-secondary">Cozonaci {size === 'large' ? 'mari' : 'mici'}</h3>
-              <p className="mt-1 flex flex-wrap gap-x-4 text-sm font-semibold"><span className="text-red-800">Rămas de produs {missing}</span><span className="text-emerald-800">La liber {surplus}</span></p>
-              <div className="mt-2 divide-y divide-secondary/10">
-                {rows.map(row => <div key={row.key} className="flex flex-wrap justify-between gap-1 py-2 text-sm"><span>{row.name} · {row.stock} în laborator · {row.needed} necesari</span><strong className={row.stock < row.needed ? 'text-red-800' : 'text-emerald-800'}>{row.stock < row.needed ? `${row.stock - row.needed} · Rămas de produs` : `${row.stock - row.needed} · La liber`}</strong></div>)}
-              </div>
-            </div>
-          })}
-        </div>
+        <div className={categoryBody} role="region" aria-label="Necesar de producție">
+          <CozonacOverview admin={admin} kind="production" today={today} active={productionOpen} />
         </div>
       </details>
 
@@ -546,12 +540,12 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
         </div>
       </details>
 
-      <details className={categoryCard} onToggle={event => {
+      <details className={categoryCard} hidden={!validRange} onToggle={event => {
         if (event.currentTarget === event.target) setReportsOpen(event.currentTarget.open)
       }}>
         <summary className={categoryHeading}><h2 className="inline">Rapoarte</h2></summary>
         <div className={`${categoryBody} space-y-4`} tabIndex={0} role="region" aria-label="Rapoarte">
-          {reportsOpen && <Suspense fallback={<p role="status">Se încarcă rapoartele…</p>}>
+          {validRange && reportsOpen && <Suspense fallback={<p role="status">Se încarcă rapoartele…</p>}>
             <CozonacReports admin={admin} from={from} to={to} sites={sites} />
           </Suspense>}
         </div>

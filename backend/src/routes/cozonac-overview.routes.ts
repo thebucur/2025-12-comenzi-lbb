@@ -1,0 +1,105 @@
+import { randomUUID } from 'node:crypto'
+import { Router, type Response } from 'express'
+import prisma from '../lib/prisma'
+import { isLaboratory, isOrderAdmin, requireOperationsView } from '../middleware/order-edit-session'
+import { CozonacInputError } from '../utils/cozonacOrders'
+import { loadOverview, overviewQuery, type OverviewQuery } from '../services/cozonacOverview'
+import { orderPdf, overviewPdf } from '../services/cozonacPrint'
+import { getConfiguredRecipientEmail, getDevCcEmail, sendPrintEmail } from '../services/email.service'
+
+const router = Router()
+const overview = (query: OverviewQuery) => prisma.$transaction(tx => loadOverview(tx, query), { isolationLevel: 'RepeatableRead' })
+
+// Wake open dashboards after a committed order or stock change. The timeout also
+// reconciles writes from other instances. Never hold a database connection while waiting.
+let cursor = randomUUID()
+const waiting = new Set<() => void>()
+function waitForChange(res: Response) {
+  return new Promise<void>(resolve => {
+    const done = () => {
+      clearTimeout(timer)
+      waiting.delete(done)
+      res.off('close', done)
+      resolve()
+    }
+    const timer = setTimeout(done, 15_000)
+    waiting.add(done)
+    res.once('close', done)
+  })
+}
+
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.path !== '/print') {
+    res.once('finish', () => {
+      if (res.statusCode >= 200 && res.statusCode < 300) {
+        cursor = randomUUID()
+        for (const done of waiting) done()
+      }
+    })
+  }
+  next()
+})
+
+router.get('/overview', requireOperationsView, async (req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  try {
+    const query = overviewQuery(req.query)
+    if (req.query.cursor === cursor) await waitForChange(res)
+    if (res.destroyed) return
+    const observed = cursor
+    const report = await overview(query)
+    if (req.query.version === report.version) return res.json({ cursor: observed, version: report.version })
+    res.json({ ...report, cursor: observed })
+  } catch (error) {
+    if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
+    next(error)
+  }
+})
+
+router.post('/print', async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  const user = req.user!
+  const central = isLaboratory(user) || isOrderAdmin(user)
+  let pdf: Buffer
+  let subject: string
+  let filename: string
+  try {
+    if (req.body?.kind === 'order') {
+      const id = req.body.id
+      if (typeof id !== 'string' || !id || id.length > 128) throw new CozonacInputError('Comandă invalidă.')
+      const order = await prisma.cozonacOrder.findUnique({ where: { id } })
+      const storeAccess = user.role === 'STORE' && order &&
+        (order.createdById === user.id || order.locationId === user.locationId)
+      if (!order || !(central || storeAccess)) throw new CozonacInputError('Comanda nu este disponibilă.', 404)
+      subject = 'Comandă cozonaci #' + order.number + 'C'
+      filename = 'comanda-' + order.number + 'C.pdf'
+      pdf = await orderPdf(order)
+    } else {
+      if (!central) throw new CozonacInputError('Nu ai acces la acest raport.', 403)
+      const report = await overview(overviewQuery(req.body ?? {}))
+      if (req.body.version !== report.version) {
+        throw new CozonacInputError('Cifrele s-au schimbat. Verifică raportul actualizat și confirmă din nou.', 409)
+      }
+      const daily = report.kind === 'daily'
+      subject = daily ? 'Cozonaci · Situație pe zile' : 'Cozonaci · Necesar de producție'
+      filename = (daily ? 'situatie-' : 'necesar-') + report.from + '-' + report.to + '.pdf'
+      pdf = await overviewPdf(report)
+    }
+  } catch (error) {
+    if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
+    console.error('Cozonaci PDF', error)
+    return res.status(500).json({ error: 'PDF-ul nu a putut fi generat. Nu s-a trimis niciun e-mail.' })
+  }
+
+  const recipient = await getConfiguredRecipientEmail()
+  if (!recipient) return res.status(422).json({ error: 'Adresa de print nu este configurată corect.' })
+  try {
+    const cc = await getDevCcEmail()
+    await sendPrintEmail(recipient, pdf, filename, subject, 'PDF în atașament.', cc ?? undefined)
+    res.json({ emailSent: true })
+  } catch {
+    res.status(502).json({ error: 'Trimiterea la print nu a fost confirmată. Verifică e-mailul înainte de a retrimite.' })
+  }
+})
+
+export default router

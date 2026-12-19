@@ -84,22 +84,31 @@ function buildRawEmail(
     .replace(/=+$/, '')
 }
 
-export const sendOrderEmail = async (
-  orderNumber: number,
-  recipientEmail: string,
-  pdfPath: string,
-  ccEmail?: string,
-  options?: { subjectSuffix?: string; bodyPrefix?: string }
-): Promise<void> => {
+const validRecipient = (value: string) => /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(value) ? value : ''
+
+export async function getConfiguredRecipientEmail(): Promise<string> {
+  try {
+    const config = await prisma.globalConfig.findUnique({
+      where: { category_key: { category: 'pdfSettings', key: 'settings' } },
+    })
+    if (config && config.value && typeof config.value === 'object') {
+      const val = config.value as Record<string, unknown>
+      if (typeof val.recipientEmail === 'string' && val.recipientEmail) {
+        return validRecipient(val.recipientEmail.trim())
+      }
+    }
+  } catch (err) {
+    console.error('[Email] Eroare la citirea recipientEmail din config:', err)
+  }
+  return validRecipient(process.env.ORDER_RECIPIENT_EMAIL?.trim() || '')
+}
+
+export async function sendPrintEmail(recipientEmail: string, pdfBuffer: Buffer, filename: string,
+  subject: string, body: string, ccEmail?: string): Promise<void> {
   const from = process.env.GMAIL_SENDER
   if (!from) {
     throw new Error('Setează GMAIL_SENDER în .env (adresa Gmail de pe care trimiți)')
   }
-
-  const pdfBuffer = await fs.readFile(pdfPath)
-  const filename = `comanda-${orderNumber}.pdf`
-  const subject = `Comandă #${orderNumber}${options?.subjectSuffix ?? ''}`
-  const body = `${options?.bodyPrefix ?? ''}Ați primit o nouă comandă #${orderNumber}. PDF în atașament.`
 
   const raw = buildRawEmail(from, recipientEmail, subject, body, filename, pdfBuffer, ccEmail)
 
@@ -111,12 +120,12 @@ export const sendOrderEmail = async (
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      console.log(`[Email] [Gmail API] Trimit comanda #${orderNumber} către ${recipientEmail}${attempt > 1 ? ` (încercare ${attempt})` : ''}...`)
+      console.log(`[Email] [Gmail API] Trimit ${subject} către ${recipientEmail}${attempt > 1 ? ` (încercare ${attempt})` : ''}...`)
       await gmail.users.messages.send({
         userId: 'me',
         requestBody: { raw },
       })
-      console.log(`[Email] [Gmail API] Trimis cu succes către ${recipientEmail} pentru comanda #${orderNumber}`)
+      console.log(`[Email] [Gmail API] Trimis cu succes către ${recipientEmail} pentru ${subject}`)
       return
     } catch (err) {
       lastError = err
@@ -143,6 +152,21 @@ export const sendOrderEmail = async (
   throw lastError
 }
 
+export const sendOrderEmail = async (
+  orderNumber: number,
+  recipientEmail: string,
+  pdfPath: string,
+  ccEmail?: string,
+  options?: { subjectSuffix?: string; bodyPrefix?: string }
+): Promise<void> => {
+  const pdfBuffer = await fs.readFile(pdfPath)
+  const filename = `comanda-${orderNumber}.pdf`
+  const subject = `Comandă #${orderNumber}${options?.subjectSuffix ?? ''}`
+  const body = `${options?.bodyPrefix ?? ''}Ați primit o nouă comandă #${orderNumber}. PDF în atașament.`
+
+  await sendPrintEmail(recipientEmail, pdfBuffer, filename, subject, body, ccEmail)
+}
+
 export const sendInventoryEmail = async (
   username: string,
   dateStr: string,
@@ -150,54 +174,10 @@ export const sendInventoryEmail = async (
   pdfPath: string,
   ccEmail?: string
 ): Promise<void> => {
-  const from = process.env.GMAIL_SENDER
-  if (!from) {
-    throw new Error('Setează GMAIL_SENDER în .env (adresa Gmail de pe care trimiți)')
-  }
-
   const pdfBuffer = await fs.readFile(pdfPath)
   const filename = `inventory-${username}-${dateStr}.pdf`
   const subject = `Inventar ${username} - ${dateStr}`
   const body = `Inventarul pentru ${username} din data ${dateStr}. PDF în atașament.`
 
-  const raw = buildRawEmail(from, recipientEmail, subject, body, filename, pdfBuffer, ccEmail)
-
-  const oauth2Client = getOAuth2Client()
-  const gmail = google.gmail({ version: 'v1', auth: oauth2Client })
-
-  const maxAttempts = 2
-  let lastError: unknown
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      console.log(`[Email] [Gmail API] Trimit inventar ${username}-${dateStr} către ${recipientEmail}${attempt > 1 ? ` (încercare ${attempt})` : ''}...`)
-      await gmail.users.messages.send({
-        userId: 'me',
-        requestBody: { raw },
-      })
-      console.log(`[Email] [Gmail API] Trimis cu succes către ${recipientEmail} pentru inventar ${username}-${dateStr}`)
-      return
-    } catch (err) {
-      lastError = err
-      const msg = err instanceof Error ? err.message : String(err)
-      const isInvalidGrant =
-        /invalid_grant|Token has been expired or revoked/i.test(msg) ||
-        (err && typeof err === 'object' && 'response' in err &&
-          typeof (err as { response?: { data?: { error?: string } } }).response?.data?.error === 'string' &&
-          (err as { response: { data: { error: string } } }).response.data.error === 'invalid_grant')
-      if (isInvalidGrant) {
-        console.error(
-          '[Email] Gmail OAuth2 refresh token expirat sau revocat. Obține un token nou: cd backend && npx tsx scripts/get-gmail-token.ts, apoi actualizează GMAIL_REFRESH_TOKEN în Railway.'
-        )
-      }
-      if (attempt < maxAttempts && /ECONNRESET|ETIMEDOUT|socket/i.test(msg)) {
-        console.warn(`[Email] [Gmail API] Eroare conexiune (încercare ${attempt}), reîncerc...`, msg)
-        await new Promise((r) => setTimeout(r, 2000))
-        continue
-      }
-      throw err
-    }
-  }
-
-  throw lastError
+  await sendPrintEmail(recipientEmail, pdfBuffer, filename, subject, body, ccEmail)
 }

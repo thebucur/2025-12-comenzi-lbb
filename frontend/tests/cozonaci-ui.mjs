@@ -46,6 +46,22 @@ async function dashboard(t, role, query = '', fixture = {}) {
     const url = new URL(req.url())
     if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', body: '<main></main>' })
     requests.push({ path: url.pathname, method: req.method(), params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
+    if (url.pathname.endsWith('/overview')) {
+      const { from, to, kind, days } = Object.fromEntries(url.searchParams)
+      const selected = days?.split(',') ?? []
+      const values = kind === 'daily' ? [100, 80] : [20, 3, 17, 0]
+      return route.fulfill({ json: {
+        from, to, kind, days: selected, version: 'v1', cursor: 'next',
+        columns: kind === 'daily' ? ['Comandate', 'Trimise'] : ['Necesar', 'Stoc', 'De produs', 'La liber'],
+        groups: (kind === 'production' ? ['Cozonaci mari'] : selected.length ? selected : ['Total general']).map(label => ({
+          label, totals: values, rows: [{ key: 'manual', name: 'Cozonac cu mere și scorțișoară', values }],
+        })),
+      } })
+    }
+    if (url.pathname.endsWith('/print')) {
+      if (req.postDataJSON().kind === 'production') return route.fulfill({ status: 422, json: { error: 'Adresa de print nu este configurată corect.' } })
+      return route.fulfill({ json: { emailSent: true } })
+    }
     const editable = url.pathname.match(/\/orders\/(\d+)\/edit$/)
     if (editable) return route.fulfill({ json: {
       id: editable[1], number: Number(editable[1]) + 1, method: 'pickup', locationId: 'lab', locationName: 'LABORATOR',
@@ -81,6 +97,56 @@ async function dashboard(t, role, query = '', fixture = {}) {
   await page.locator('section:visible').first().waitFor()
   return { page, requests }
 }
+
+test('daily selection, general total and production have independent periods and confirm each print', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY', '', { time: new Date('2026-12-19T10:00:00Z') })
+  const daily = page.getByRole('region', { name: 'Situație pe zile' })
+  const dates = daily.locator('button time')
+  assert.deepEqual(await dates.evaluateAll(nodes => nodes.map(n => n.dateTime)),
+    [19, 20, 21, 22, 23].map(n => '2026-12-' + n))
+  await daily.getByText('100 comandate · 80 trimise').waitFor()
+  await dates.nth(2).click()
+  await daily.getByRole('heading', { name: '2026-12-21' }).waitFor()
+  assert.equal(await daily.locator('table').count(), 2)
+  await page.getByText('Filtre', { exact: true }).click()
+  await page.locator('#cozonac-schedule-filters select').selectOption('shop')
+  await page.getByRole('button', { name: 'Doar azi' }).click()
+  assert.equal(await daily.locator('table').count(), 2)
+  const prints = () => requests.filter(req => req.path.endsWith('/print'))
+  const confirm = async (label, outcome) => {
+    await page.getByRole('button', { name: label, exact: true }).first().click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: 'Trimite', exact: true }).click()
+    await dialog.getByText(outcome).waitFor()
+    await dialog.getByRole('button', { name: 'Închide' }).click()
+  }
+  const success = 'PDF-ul a fost trimis la adresa de print.'
+  await confirm('Printează situația', success)
+  assert.deepEqual(prints()[0].body.days, ['2026-12-19', '2026-12-21'])
+  await daily.getByText('Perioadă personalizată').click()
+  await daily.getByLabel('Data de sfârșit').fill('2026-12-30')
+  await daily.getByLabel('Data de început').fill('2026-12-28')
+  await daily.getByRole('button', { name: 'Total general' }).click()
+  await daily.getByRole('heading', { name: 'Total general' }).waitFor()
+  await confirm('Printează situația', success)
+  assert.deepEqual(prints()[1].body, { kind: 'daily', from: '2026-12-28', to: '2026-12-30', days: [], version: 'v1' })
+  await page.getByText('Necesar de producție', { exact: true }).click()
+  const production = page.getByRole('region', { name: 'Necesar de producție' })
+  assert.equal(await production.getByLabel('Data de început').inputValue(), '2026-12-19')
+  assert.equal(await production.getByLabel('Data de sfârșit').inputValue(), '2026-12-25')
+  await production.getByLabel('Data de sfârșit').fill('2026-12-26')
+  await production.locator('strong').filter({ hasText: 'Cozonac cu mere și scorțișoară' }).waitFor()
+  await confirm('Printează necesarul', 'Adresa de print nu este configurată corect.')
+  assert.equal(prints()[2].body.to, '2026-12-26')
+  await page.getByText('Detalii comenzi').click()
+  const list = page.locator('#cozonac-schedule-details')
+  await list.locator('summary').first().click()
+  await list.locator('summary').filter({ hasText: 'NORD' }).click()
+  await list.getByText('10:00–11:00').click()
+  await list.locator('summary').filter({ hasText: 'Client 2' }).click()
+  await confirm('Printează comanda', success)
+  assert.deepEqual(prints()[3].body, { kind: 'order', id: '2' })
+})
 
 test('free shipment above the days warns for each deficit and can be confirmed', async t => {
   const ncsr = { key: 'ncsr', name: 'NCSR', size: 'large' }

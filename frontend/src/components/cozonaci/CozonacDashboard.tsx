@@ -4,6 +4,8 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
 import CozonacOrderForm, { CozonacOrderEditor } from './CozonacOrderForm'
+import CozonacPrint from './CozonacPrint'
+import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
 import { cozonacError, useCozonacBootstrap, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
@@ -243,7 +245,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
         <span className={`ml-1 inline-flex w-[calc(100%-1.25rem)] min-w-0 flex-wrap items-baseline gap-y-1 align-top ${central ? 'gap-x-3' : 'gap-x-2'}`}>
           <span id={identityId} className="font-bold tabular-nums">{(central || order.pickupTime) && `${order.pickupTime || 'Fără oră'} · `}#{order.number}C</span>
           <span className="min-w-0 break-words font-bold">{order.clientName}</span>
-          {central && order.items.map(item => <span key={item.key} className="min-w-0 break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{item.quantity} × {item.name}</span>)}
+          {order.items.map(item => <span key={item.key} className="min-w-0 break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{item.quantity} × {item.name}</span>)}
           {order.cakeOrderNumber != null && <span className="text-xs font-bold text-purple-800">+ Tort #{order.cakeOrderNumber}</span>}
           {order.protocol && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">Protocol</span>}
           {(central || order.method === 'delivery') && <span>{order.method === 'delivery' ? 'Livrare' : 'Ridicare'}</span>}
@@ -264,6 +266,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
         {order.staffName && <p>Preluată de <strong>{order.staffName}</strong></p>}
         {order.advance != null && <p>Avans <strong>{new Intl.NumberFormat('ro-RO', { style: 'currency', currency: 'RON' }).format(order.advance)}</strong></p>}
         <p className="text-sm">Comanda completă <CozonacItems items={order.items} /></p>
+        <CozonacPrint admin={role === 'ADMIN'} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
         {role !== 'ADMIN' && order.canEdit && (
           <Link className={`${secondaryButton} inline-flex items-center`} to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>
         )}
@@ -356,7 +359,7 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
         <strong className="mr-1">{role === 'STORE' ? 'Trimise' : 'Trimise sau predate în laborator'} / total</strong>
         {hour.assortments.map(assortment => <span key={assortment.key}
           className="max-w-full break-words rounded-full bg-purple-50 px-2 py-1 font-semibold">
-          {assortment.name} {assortment.total - assortment.remaining}/{assortment.total}
+          <strong>{assortment.name}</strong> {assortment.total - assortment.remaining}/{assortment.total}
         </span>)}
       </div>}
       {pickups.length > 0 && (
@@ -381,7 +384,9 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const [to, setTo] = useState(() => shiftDay(from, scheduleDays - 1))
   const [staffView, setStaffView] = useState<'orders' | 'stock'>('orders')
   const [showFilters, setShowFilters] = useState(false)
-  const [showOrderDetails, setShowOrderDetails] = useState(false)
+  const [orderPanel, setOrderPanel] = useState<'daily' | 'details' | null>(hash === '#cozonac-dispatch' ? null : 'daily')
+  const showDaily = orderPanel === 'daily'
+  const showOrderDetails = orderPanel === 'details'
   const [locationId, setLocationId] = useState('')
   const [status, setStatus] = useState('')
   const [cakeResult, setCakeResult] = useState<{ id: string; cake?: CozonacCake; error?: string }>()
@@ -569,21 +574,30 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </>}
           <section id="cozonac-orders-panel" hidden={operator && staffView !== 'orders'} className="card-neumorphic space-y-4 p-4 sm:p-6"
             aria-label={central ? 'Filtre și detalii cozonaci' : undefined} aria-labelledby={central ? undefined : 'cozonac-orders-title'}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="cozonac-heading flex flex-wrap items-center justify-between gap-2 py-2">
               {central && !invalidRange && <div>
                 <h2 className="text-xl font-bold">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</h2>
                 <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat în laborator</p>
+                <p className="text-xs font-semibold text-secondary/80">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</p>
               </div>}
               {store && <div>
                 <h2 id="cozonac-orders-title" className="text-xl font-bold">Programul comenzilor</h2>
                 {data.ownLocationId && <p className="text-sm text-secondary/80">Totaluri pentru {data.locations.find(location => location.id === data.ownLocationId)?.name ?? 'cofetăria ta'}.</p>}
               </div>}
-              <div className="flex flex-wrap gap-2">
-                {central && <button type="button" className={secondaryButton} aria-expanded={showOrderDetails} aria-controls="cozonac-schedule-details"
-                  onClick={() => setShowOrderDetails(value => !value)}>Detalii comenzi</button>}
-                <button type="button" className={secondaryButton} aria-expanded={showFilters} aria-controls="cozonac-schedule-filters"
-                  onClick={() => setShowFilters(value => !value)}>Filtre</button>
+              <div className="flex min-w-0 flex-wrap gap-2">
+                {central && <button type="button" className="cozonac-toggle" aria-expanded={showDaily} aria-controls="cozonac-daily"
+                  onClick={() => setOrderPanel(showDaily ? null : 'daily')}>Situație pe zile</button>}
+                {central && <button type="button" className="cozonac-toggle" aria-expanded={showOrderDetails} aria-controls="cozonac-schedule-details"
+                  onClick={() => setOrderPanel(showOrderDetails ? null : 'details')}>Detalii comenzi</button>}
               </div>
+            </div>
+            {central && <section id="cozonac-daily" aria-label="Situație pe zile" hidden={!showDaily}>
+              <CozonacOverview admin={admin} kind="daily" today={today} active={showDaily && staffView === 'orders'} />
+            </section>}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-secondary/10 pt-3">
+              {central && <h3 className="font-bold">Lista comenzilor</h3>}
+              <button type="button" className={secondaryButton} aria-expanded={showFilters} aria-controls="cozonac-schedule-filters"
+                  onClick={() => setShowFilters(value => !value)}>Filtre</button>
             </div>
             <div className="grid grid-cols-2 items-center gap-2 text-sm sm:flex sm:flex-wrap" role="group" aria-label="Perioada comenzilor">
               {!invalidRange && <strong className="col-span-2 mr-2">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</strong>}
@@ -668,7 +682,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </section>
         </>
       )}
-      {central && data && <div hidden={formOpen || quickProtocol || invalidRange || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} today={today} from={from} to={to} locationId={locationId} /></div>}
+      {central && data && <div hidden={formOpen || quickProtocol || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} today={today} from={from} to={to} locationId={locationId} /></div>}
     </Surface>
   )
 }

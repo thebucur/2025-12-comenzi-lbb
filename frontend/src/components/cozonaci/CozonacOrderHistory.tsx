@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import type { CozonacOrder } from './types'
+import CozonacPrint from './CozonacPrint'
 import CozonacItems from './CozonacItems'
 
 type HistoryOrder = Pick<CozonacOrder, 'id' | 'number' | 'clientName' | 'pickupDay' | 'pickupTime' | 'method' |
@@ -62,6 +63,7 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
           <strong className="text-purple-800">#{order.number}C</strong> · {order.clientName}
           <span className="ml-1 inline-block text-sm font-normal text-secondary/80">{formatBucharestDate(`${order.pickupDay}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })}
             {order.pickupTime && ` · ${order.pickupTime}`}</span>
+          <span className="mt-1 block"><CozonacItems items={order.items} /></span>
         </summary>
         <div className="mt-3 space-y-1.5 border-t border-secondary/10 pt-2 text-sm">
           <p>{order.method === 'delivery' ? `Livrare la adresă · ${order.address ?? order.locationName}` : `Ridicare · ${order.locationName}`}</p>
@@ -69,6 +71,7 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
           {order.cakeOrderNumber != null && <p>Tort asociat #{order.cakeOrderNumber}</p>}
           {order.notes && <p className="whitespace-pre-wrap break-words">{order.notes}</p>}
           <p>{order.deliveredAt ? 'Predată' : order.sentAt ? 'Trimisă' : order.preparedAt ? 'Pregătită' : 'Înregistrată'}</p>
+          <CozonacPrint admin={false} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
           <Link className="inline-flex min-h-11 items-center font-bold text-purple-800 underline"
             to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>
         </div>

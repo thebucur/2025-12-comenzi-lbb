@@ -205,6 +205,20 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   assert.equal((await call('/stock', lab, { ...production, requestId: randomUUID(), items: [product] })).status, 200)
   assert.equal((await balance()).quantity, -1)
 
+  const range = '&from=' + pickupDay + '&to=' + pickupDay
+  const dailyPath = '/overview?kind=daily' + range
+  assert.equal((await call(dailyPath, store)).status, 403)
+  const daily = await (await call(dailyPath, lab)).json()
+  const quantities = (report: any) => report.groups.flatMap((group: any) => group.rows)
+    .find((row: any) => row.key === product.key).values
+  assert.deepEqual(quantities(daily), [2, 1])
+  const plan = await (await call('/overview?kind=production' + range, admin)).json()
+  assert.deepEqual(quantities(plan), [0, -1, 1, 0])
+  const live = call(dailyPath + '&cursor=' + daily.cursor + '&version=' + daily.version, lab)
+  const extra = { ...order, requestId: randomUUID(), items: [{ ...product, quantity: 5 }] }
+  assert.equal((await call('/orders', store, extra)).status, 201)
+  assert.deepEqual(quantities(await (await live).json()), [7, 1])
+
   const pastOrders = Array.from({ length: 16 }, (_, i) => ({
     ...order, requestId: randomUUID(), pickupDay: '2099-10-' + (10 + i),
   }))

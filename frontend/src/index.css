@@ -30,12 +30,33 @@
     overscroll-behavior-y: contain;
   }
 
-  /* Touch devices scroll the whole page, including expanded sections. */
-  @media (min-width: 1024px) and (pointer: fine) {
-    .cozonac-section-body {
-      height: min(32rem, 65dvh);
-      overflow: auto;
-    }
+  .cozonac-heading {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: white;
+    box-shadow: 0 1px 0 rgb(43 45 66 / 10%);
+  }
+
+  .cozonac-toggle {
+    @apply inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-purple-300 bg-purple-50 px-2.5 py-2 text-sm font-bold text-purple-950 sm:px-4;
+  }
+
+  .cozonac-toggle[aria-expanded="true"] {
+    @apply border-purple-800 bg-purple-800 text-white;
+  }
+
+  .cozonac-toggle::before {
+    content: '';
+    width: 0.45rem;
+    height: 0.45rem;
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(-45deg);
+  }
+
+  .cozonac-toggle[aria-expanded="true"]::before {
+    transform: rotate(45deg) translateY(-2px);
   }
 
   /* Neumorphic Button */
