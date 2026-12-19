@@ -15,6 +15,8 @@ export type CozonacItem = CozonacProduct & { quantity: number }
 
 export type CozonacOrder = {
   id: string
+  updatedAt?: string
+  cancelledAt?: string | null
   canEdit?: boolean
   number: number
   locationId: string
@@ -55,6 +57,7 @@ export type CozonacMovement = {
 }
 
 export type FreeShipment = { id: string; locationId: string }
+export type StockAlert = { id: string; locationId: string; createdAt: string; items: CozonacItem[]; difference: number }
 
 export type CozonacRole = UserRole
 
@@ -66,6 +69,8 @@ export type CozonacBootstrap = {
   locations: CozonacLocation[]
   catalog: CozonacProduct[]
   orders: CozonacOrder[]
+  cancelledOrders?: CozonacOrder[]
+  stockAlerts?: StockAlert[]
   balances: CozonacBalance[]
   version: string
   freeShipments: FreeShipment[]

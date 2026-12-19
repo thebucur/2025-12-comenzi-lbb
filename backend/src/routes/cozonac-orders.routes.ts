@@ -58,6 +58,7 @@ router.get('/my-orders', requireOperator, async (req, res) => {
       select: {
         id: true, number: true, clientName: true, pickupDay: true, pickupTime: true, method: true, address: true,
         locationName: true, items: true, cakeOrderNumber: true, notes: true, deliveredAt: true, sentAt: true, preparedAt: true,
+        cancelledAt: true, updatedAt: true,
       },
       orderBy: { number: 'desc' },
       take: HISTORY_PAGE_SIZE + 1,
@@ -234,6 +235,7 @@ async function editableOrder(db: Pick<Prisma.TransactionClient, 'cozonacOrder'>,
   if (!order || (!isLaboratory(user) && order.createdById !== user.id)) {
     throw new CozonacInputError('Comanda nu este disponibilă pentru editare.', 404)
   }
+  if (order.cancelledAt) throw new CozonacInputError('Comanda este anulată.', 409)
   return order
 }
 
@@ -316,6 +318,7 @@ router.patch('/orders/:id/protocol', requireLaboratory, async (req, res) => {
     const order = await orderTransaction(async tx => {
       const existing = await tx.cozonacOrder.findUnique({ where: { id } })
       if (!existing) throw new CozonacInputError('Comanda nu a fost găsită.', 404)
+      if (existing.cancelledAt) throw new CozonacInputError('Comanda este anulată.', 409)
       if (existing.protocol === protocol) return existing
       return tx.cozonacOrder.update({ where: { id }, data: { protocol } })
     })
@@ -340,7 +343,7 @@ router.get('/orders/:id/related', async (req, res) => {
     })
     if (!current) return res.status(404).json({ error: 'Comanda nu este disponibilă.' })
     const orders = current.cakeOrderId ? await prisma.cozonacOrder.findMany({
-      where: { ...scope, id: { not: id }, cakeOrderId: current.cakeOrderId },
+      where: { ...scope, id: { not: id }, cakeOrderId: current.cakeOrderId, cancelledAt: null },
       select: { id: true, number: true, pickupDay: true, pickupTime: true, method: true, locationName: true },
       orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
     }) : []

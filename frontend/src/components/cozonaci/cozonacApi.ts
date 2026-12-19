@@ -99,7 +99,7 @@ export function downloadPdf(url: string, filename: string) {
   link.click()
 }
 
-export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/archive', filter: string, admin: boolean) {
+export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/archive' | 'free-history', filter: string, admin: boolean) {
   const [rows, setRows] = useState<T[]>([])
   const [next, setNext] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -118,7 +118,7 @@ export function usePagedHistory<T>(resource: 'inventory-history' | 'reports/arch
         params: inventory ? { locationId: filter, after } : { type: filter, after },
       })
       if (controller.signal.aborted) return
-      const page = inventory ? data.movements : data.reports
+      const page = resource === 'reports/archive' ? data.reports : data.movements
       setRows(current => after ? [...current, ...page] : page)
       setNext(data.next)
     } catch (reason) {

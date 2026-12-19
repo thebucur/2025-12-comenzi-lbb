@@ -72,7 +72,7 @@ test('selected-order PDF ignores legacy filters and rejects incomplete or invali
   const pdf = await request(selected)
   assert.equal(pdf.status, 200, pdf.status !== 200 ? pdf.output : undefined)
   assert.match(pdf.output, /%PDF-1\.3/)
-  assert.deepEqual(queries[0], { id: { in: ['second'] } })
+  assert.deepEqual(queries[0], { id: { in: ['second'] }, cancelledAt: null })
   assert.equal((await request(selected, 'laboratory')).status, 200)
 
   for (const orderIds of [[], ['first', 'first'], [false], [' '], ['first\0']]) {
@@ -81,7 +81,7 @@ test('selected-order PDF ignores legacy filters and rejects incomplete or invali
   assert.equal((await request({ ...selected, orderIds: ['first', 'missing'] })).status, 404)
   const legacy = await request({ from: '2026-12-01', to: '2026-12-31', locationIds: ['shop'], hours: [15], includeOrders: true, includeTotals: false })
   assert.equal(legacy.status, 200)
-  assert.deepEqual(queries.at(-1), { pickupDay: { gte: '2026-12-01', lte: '2026-12-31' }, locationId: { in: ['shop'] } })
+  assert.deepEqual(queries.at(-1), { cancelledAt: null, pickupDay: { gte: '2026-12-01', lte: '2026-12-31' }, locationId: { in: ['shop'] } })
   assert.equal(shipmentQueries.length, 1)
   assert.deepEqual(shipmentQueries[0].snapshot, { path: ['type'], equals: 'shipment' })
   assert.deepEqual(shipmentQueries[0].locationId, { in: ['shop'] })

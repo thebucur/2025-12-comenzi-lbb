@@ -16,7 +16,7 @@ export function cozonacPeriod(start: unknown, end: unknown, defaultDays = 15) {
 
 export function pendingFreeShipments(tx: Prisma.TransactionClient, locationId?: string) {
   return tx.cozonacDispatch.findMany({
-    where: { locationId, freeSheetId: null, AND: [
+    where: { locationId, freeSheetId: null, freeCancelledAt: null, AND: [
       { snapshot: { path: ['type'], equals: 'shipment' } },
       { snapshot: { path: ['freeItems'], not: [] } },
     ] },
@@ -40,7 +40,7 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const staffNames = Array.isArray(account.staffNames) ? account.staffNames.filter(name => typeof name === 'string') : []
   const dateScope = { pickupDay: { gte: period.from, lte: period.to } }
   const history = dispatchHistory && globalView && !admin
-  const dispatchScope = { NOT: { method: 'pickup', locationId: COZONAC_LAB.id, deliveredAt: { not: null } } }
+  const dispatchScope = { cancelledAt: null, NOT: { method: 'pickup', locationId: COZONAC_LAB.id, deliveredAt: { not: null } } }
   let nextDay: string | null = null
   if (history) {
     // Extend the window by 15 whole dispatch days, skipping gaps between seasons.
@@ -57,11 +57,16 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
     : { ...dateScope, OR: [{ createdById: userId }, ...(ownLocationId ? [{ locationId: ownLocationId }] : [])] }
   const locationScope = globalView ? {} : { locationId: { in: ownLocationId ? [ownLocationId] : [] } }
   const freeShipments = globalView ? await pendingFreeShipments(tx) : []
+  const stockAlerts = globalView && !admin && !history ? await tx.cozonacMovement.findMany({
+    where: { kind: 'count', difference: { not: 0 }, closedAt: null },
+    select: { id: true, locationId: true, items: true, difference: true, createdAt: true },
+    orderBy: { sequence: 'desc' },
+  }) : undefined
   const revision = { _count: true, _max: { updatedAt: true } } as const
   const ordersVersion = await tx.cozonacOrder.aggregate({ where: orderScope, ...revision })
   const stockVersion = await tx.cozonacBalance.aggregate({ where: locationScope, ...revision })
   const base = { admin, role, ownLocationId, locations, catalog: COZONAC_CATALOG, staffNames, freeShipments,
-    ...(history && { nextDay }) }
+    stockAlerts, ...(history && { nextDay }) }
   const version = createHash('sha256').update(JSON.stringify([userId, period, base, ordersVersion, stockVersion])).digest('hex')
   if (previous === version) return null
 
@@ -72,6 +77,7 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
       clientName: true, phone: true, pickupDay: true, pickupTime: true, staffName: true, advance: true,
       notes: true, protocol: true, cakeOrderId: true, cakeOrderNumber: true, items: true, preparedAt: true,
       sentAt: true, printedAt: true, sentFrom: true, deliveredAt: true, dispatchId: true,
+      cancelledAt: true, updatedAt: true,
     },
     orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
   })
@@ -81,5 +87,6 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const balances = await tx.cozonacBalance.findMany({
     where: locationScope, orderBy: [{ locationId: 'asc' }, { name: 'asc' }, { size: 'asc' }],
   })
-  return { ...base, version, orders, balances }
+  return { ...base, version, orders: orders.filter(row => !row.cancelledAt),
+    cancelledOrders: orders.filter(row => row.cancelledAt), balances }
 }

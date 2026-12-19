@@ -4,10 +4,11 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate } from '../../utils/date'
 import type { CozonacOrder } from './types'
 import CozonacPrint from './CozonacPrint'
+import { CancelOrderButton } from './CozonacCorrections'
 import CozonacItems from './CozonacItems'
 
 type HistoryOrder = Pick<CozonacOrder, 'id' | 'number' | 'clientName' | 'pickupDay' | 'pickupTime' | 'method' |
-  'address' | 'locationName' | 'items' | 'cakeOrderNumber' | 'notes' | 'deliveredAt' | 'sentAt' | 'preparedAt'>
+  'address' | 'locationName' | 'items' | 'cakeOrderNumber' | 'notes' | 'deliveredAt' | 'sentAt' | 'preparedAt' | 'updatedAt' | 'cancelledAt'>
 type History = { orders: HistoryOrder[]; next: number | null }
 
 async function loadHistory(before?: number, signal?: AbortSignal) {
@@ -61,6 +62,7 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
       <details key={order.id} className="rounded-xl border border-secondary/15 bg-white p-3 text-secondary">
         <summary className="cursor-pointer rounded font-semibold focus-visible:outline focus-visible:outline-purple-700">
           <strong className="text-purple-800">#{order.number}C</strong> · {order.clientName}
+          {order.cancelledAt && <strong className="text-red-800"> · Anulată</strong>}
           <span className="ml-1 inline-block text-sm font-normal text-secondary/80">{formatBucharestDate(`${order.pickupDay}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })}
             {order.pickupTime && ` · ${order.pickupTime}`}</span>
           <span className="mt-1 block"><CozonacItems items={order.items} /></span>
@@ -70,10 +72,13 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
           <p className="font-semibold"><CozonacItems items={order.items} /></p>
           {order.cakeOrderNumber != null && <p>Tort asociat #{order.cakeOrderNumber}</p>}
           {order.notes && <p className="whitespace-pre-wrap break-words">{order.notes}</p>}
-          <p>{order.deliveredAt ? 'Predată' : order.sentAt ? 'Trimisă' : order.preparedAt ? 'Pregătită' : 'Înregistrată'}</p>
+          <p>{order.cancelledAt ? 'Anulată' : order.deliveredAt ? 'Predată' : order.sentAt ? 'Trimisă' : order.preparedAt ? 'Pregătită' : 'Înregistrată'}</p>
           <CozonacPrint admin={false} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
-          <Link className="inline-flex min-h-11 items-center font-bold text-purple-800 underline"
-            to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>
+          {!order.cancelledAt && <Link className="inline-flex min-h-11 items-center font-bold text-purple-800 underline"
+            to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>}
+          <CancelOrderButton order={order} onCancel={async cancelledAt => {
+            setHistory(current => current && { ...current, orders: current.orders.map(row => row.id === order.id ? { ...row, cancelledAt } : row) })
+          }} />
         </div>
       </details>
     ))}

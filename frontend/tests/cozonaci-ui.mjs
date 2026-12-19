@@ -46,13 +46,15 @@ async function dashboard(t, role, query = '', fixture = {}) {
     const url = new URL(req.url())
     if (req.resourceType() === 'document') return route.fulfill({ contentType: 'text/html', body: '<main></main>' })
     requests.push({ path: url.pathname, method: req.method(), params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
+    const response = fixture.respond?.(requests.at(-1))
+    if (response) return route.fulfill({ json: response })
     if (url.pathname.endsWith('/overview')) {
-      const { from, to, kind, days } = Object.fromEntries(url.searchParams)
+      const { from, to, kind, days, mode } = Object.fromEntries(url.searchParams)
       const selected = days?.split(',') ?? []
-      const values = kind === 'daily' ? [100, 80] : [20, 3, 17, 0]
+      const values = kind === 'daily' || mode === 'ordered' ? [100] : [17]
       return route.fulfill({ json: {
-        from, to, kind, days: selected, version: 'v1', cursor: 'next',
-        columns: kind === 'daily' ? ['Comandate', 'Trimise'] : ['Necesar', 'Stoc', 'De produs', 'La liber'],
+        from, to, kind, mode, days: selected, version: 'v1', cursor: 'next',
+        columns: mode === 'remaining' ? ['De produs'] : ['Comandate'],
         groups: (kind === 'production' ? ['Cozonaci mari'] : selected.length ? selected : ['Total general']).map(label => ({
           label, totals: values, rows: [{ key: 'manual', name: 'Cozonac cu mere și scorțișoară', values }],
         })),
@@ -104,14 +106,18 @@ test('daily selection, general total and production have independent periods and
   const dates = daily.locator('button time')
   assert.deepEqual(await dates.evaluateAll(nodes => nodes.map(n => n.dateTime)),
     [19, 20, 21, 22, 23].map(n => '2026-12-' + n))
-  await daily.getByText('100 comandate · 80 trimise').waitFor()
+  await daily.getByText(/100 cozonaci comandați/).waitFor()
+  assert.doesNotMatch(await daily.innerText(), /trimise|de trimis/i)
+  await daily.locator('summary').first().click()
+  assert.equal(await daily.locator('dl').first().isVisible(), false)
+  await daily.locator('summary').first().click()
   await dates.nth(2).click()
-  await daily.getByRole('heading', { name: '2026-12-21' }).waitFor()
-  assert.equal(await daily.locator('table').count(), 2)
+  await daily.getByRole('heading', { name: /2026-12-21/ }).waitFor()
+  assert.equal(await daily.locator('dl').count(), 2)
   await page.getByText('Filtre', { exact: true }).click()
   await page.locator('#cozonac-schedule-filters select').selectOption('shop')
   await page.getByRole('button', { name: 'Doar azi' }).click()
-  assert.equal(await daily.locator('table').count(), 2)
+  assert.equal(await daily.locator('dl').count(), 2)
   const prints = () => requests.filter(req => req.path.endsWith('/print'))
   const confirm = async (label, outcome) => {
     await page.getByRole('button', { name: label, exact: true }).first().click()
@@ -123,13 +129,15 @@ test('daily selection, general total and production have independent periods and
   const success = 'PDF-ul a fost trimis la adresa de print.'
   await confirm('Printează situația', success)
   assert.deepEqual(prints()[0].body.days, ['2026-12-19', '2026-12-21'])
+  await confirm('Printează ziua', success)
+  assert.equal(prints().at(-1).body.printDay, '2026-12-19')
   await daily.getByText('Perioadă personalizată').click()
   await daily.getByLabel('Data de sfârșit').fill('2026-12-30')
   await daily.getByLabel('Data de început').fill('2026-12-28')
   await daily.getByRole('button', { name: 'Total general' }).click()
-  await daily.getByRole('heading', { name: 'Total general' }).waitFor()
+  await daily.getByRole('heading', { name: /Total general/ }).waitFor()
   await confirm('Printează situația', success)
-  assert.deepEqual(prints()[1].body, { kind: 'daily', from: '2026-12-28', to: '2026-12-30', days: [], version: 'v1' })
+  assert.deepEqual(prints().at(-1).body, { kind: 'daily', from: '2026-12-28', to: '2026-12-30', days: [], version: 'v1' })
   await page.getByText('Necesar de producție', { exact: true }).click()
   const production = page.getByRole('region', { name: 'Necesar de producție' })
   assert.equal(await production.getByLabel('Data de început').inputValue(), '2026-12-19')
@@ -137,7 +145,13 @@ test('daily selection, general total and production have independent periods and
   await production.getByLabel('Data de sfârșit').fill('2026-12-26')
   await production.locator('strong').filter({ hasText: 'Cozonac cu mere și scorțișoară' }).waitFor()
   await confirm('Printează necesarul', 'Adresa de print nu este configurată corect.')
-  assert.equal(prints()[2].body.to, '2026-12-26')
+  assert.equal(prints().at(-1).body.to, '2026-12-26')
+  assert.equal(prints().at(-1).body.mode, 'remaining')
+  await production.getByRole('button', { name: 'Total comandat' }).click()
+  await production.locator('dd').filter({ hasText: '100' }).waitFor()
+  await confirm('Printează necesarul', 'Adresa de print nu este configurată corect.')
+  assert.equal(prints().at(-1).body.mode, 'ordered')
+  assert.equal(prints().at(-1).body.to, '2026-12-26')
   await page.getByText('Detalii comenzi').click()
   const list = page.locator('#cozonac-schedule-details')
   await list.locator('summary').first().click()
@@ -145,7 +159,7 @@ test('daily selection, general total and production have independent periods and
   await list.getByText('10:00–11:00').click()
   await list.locator('summary').filter({ hasText: 'Client 2' }).click()
   await confirm('Printează comanda', success)
-  assert.deepEqual(prints()[3].body, { kind: 'order', id: '2' })
+  assert.deepEqual(prints().at(-1).body, { kind: 'order', id: '2' })
 })
 
 test('free shipment above the days warns for each deficit and can be confirmed', async t => {
@@ -356,7 +370,9 @@ test('lab sells and reverses only against central stock, even with a shop select
   for (const name of ['+1 Vânzare', '−1 Anulează']) {
     await Promise.all([
       page.waitForRequest(req => req.url().includes('bootstrap')),
-      stock.getByRole('button', { name }).click(),
+      stock.getByRole('button', { name }).click().then(async () => {
+        if (name === '−1 Anulează') await page.getByRole('dialog').getByText('Confirmă').click()
+      }),
     ])
   }
   assert.deepEqual(requests.filter(req => req.path.endsWith('/stock')).map(({ body }) =>
@@ -392,7 +408,9 @@ test('store batch handover remains limited to its own pickups and sale/undo use 
   for (const name of ['+1 Vânzare', '−1 Anulează']) {
     await Promise.all([
       page.waitForRequest(req => req.url().includes('bootstrap')),
-      page.getByRole('button', { name }).click(),
+      page.getByRole('button', { name }).click().then(async () => {
+        if (name === '−1 Anulează') await page.getByRole('dialog').getByText('Confirmă').click()
+      }),
     ])
   }
   assert.deepEqual(requests.filter(req => req.path.endsWith('/stock')).map(({ body }) =>
@@ -431,4 +449,76 @@ test('15 calendar days by default, today only, editable dates and collapsed loca
   await page.locator('#cozonac-schedule-filters select').selectOption('shop')
   assert.equal(await sites.count(), 1)
   assert.match(await sites.first().innerText(), /NORD/)
+})
+
+test('store previews physical stock including zero and confirms the remaining sale from history', async t => {
+  let quantity = 8
+  let reversed = false
+  const saleItem = { key: 'nuca', size: 'large', name: 'Nucă', quantity: 3 }
+  const { page, requests } = await dashboard(t, 'STORE', '', {
+    context: { viewport: { width: 360, height: 640 } },
+    bootstrap: data => ({ ...data, balances: [{ ...saleItem, locationId: 'shop', quantity }], version: String(quantity) }),
+    respond: ({ path, body }) => {
+      if (path.endsWith('/stock')) {
+        quantity = body.items[0].quantity
+        return {}
+      }
+      if (path.endsWith('/sales/s/cancel')) {
+        reversed = true
+        quantity += 2
+        return {}
+      }
+      if (path.endsWith('/free-history')) return { movements: [{
+        id: 's', items: [saleItem], remaining: reversed ? [] : [{ ...saleItem, quantity: 2 }],
+        createdAt: '2026-12-19T10:00:00Z', correctedAt: '2026-12-19T11:00:00Z',
+      }] }
+    },
+  })
+  await page.getByRole('button', { name: 'Stoc la liber' }).click()
+  const stock = page.locator('#cozonac-stock-panel')
+  for (const [before, after] of [[8, 10], [10, 0]]) {
+    await stock.getByText('Introdu stoc').click()
+    await stock.getByLabel('Stoc introdus').fill(String(after))
+    assert.ok((await stock.innerText()).includes('Stoc curent ' + before))
+    assert.ok((await stock.innerText()).includes('Diferență ' + (after ? '+2' : '-10')))
+    await stock.getByText('Salvează stocul').click()
+    await stock.getByRole('button', { name: /Nucă/ }).getByText(String(after), { exact: true }).waitFor()
+    const { body } = requests.filter(req => req.path.endsWith('/stock')).at(-1)
+    assert.deepEqual([body.kind, body.locationId, body.expected, body.items[0].quantity], ['count', 'shop', before, after])
+  }
+  await stock.getByText('Istoric vânzări la liber').click()
+  await stock.getByRole('button', { name: 'Anulează vânzarea' }).click()
+  const dialog = page.getByRole('dialog')
+  assert.match(await dialog.innerText(), /Stoc la liber \+2/)
+  assert.equal(reversed, false)
+  await dialog.getByText('Confirmă').click()
+  await stock.getByText(/Vânzare anulată/).waitFor()
+  assert.equal(quantity, 2)
+})
+
+test('lab closes an adjustment and can confirm a lot reversal with both deltas', async t => {
+  let closed = false
+  let cancelled = false
+  const item = { key: 'ncsr', name: 'NCSR', size: 'large', quantity: 10 }
+  const createdAt = '2026-12-19T10:00:00Z'
+  const { page } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    bootstrap: data => ({ ...data, stockAlerts: closed ? [] : [{ id: 'a', createdAt, locationId: 'shop', items: [item], difference: 2 }] }),
+    respond: ({ path }) => {
+      if (path.endsWith('/stock-alerts/a/close')) { closed = true; return {} }
+      if (path.endsWith('/dispatch/d/cancel-free')) { cancelled = true; return {} }
+      if (path.endsWith('/free-history')) return { movements: [{
+        id: 'd', locationName: 'NORD', createdAt, items: [item], cancelledAt: cancelled ? createdAt : null,
+      }] }
+    },
+  })
+  assert.match(await page.getByText(/NORD ·/).filter({ hasText: 'diferență' }).innerText(), /8 → 10 · diferență \+2/)
+  const close = page.getByRole('button', { name: 'Închide atenționarea' })
+  await close.click()
+  await close.waitFor({ state: 'hidden' })
+  await page.getByText('Istoric loturi la liber').click()
+  await page.getByRole('button', { name: 'Anulează lotul' }).click()
+  const dialog = page.getByRole('dialog')
+  assert.match(await dialog.innerText(), /Laborator \+10 · NORD −10/)
+  await dialog.getByText('Confirmă').click()
+  await page.getByText(/Lot anulat/).waitFor()
 })

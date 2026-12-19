@@ -493,7 +493,7 @@ router.post('/reports/summary', async (req, res, next) => {
       }
     }
 
-    const rows = await prisma.cozonacOrder.findMany({ where })
+    const rows = await prisma.cozonacOrder.findMany({ where: { ...where, cancelledAt: null } })
     if (selected && rows.length !== orderIds.length) {
       return res.status(404).json({ error: 'Cel puțin o comandă selectată nu a fost găsită.' })
     }
@@ -527,7 +527,7 @@ router.post('/reports/summary', async (req, res, next) => {
           } }),
         }),
       },
-      select: { id: true, locationName: true, createdAt: true, snapshot: true },
+      select: { id: true, locationName: true, createdAt: true, snapshot: true, freeCancelledAt: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     })
     const freeShipments = shipments.flatMap(shipment => {
@@ -536,7 +536,7 @@ router.post('/reports/summary', async (req, res, next) => {
       if (!selected && ((from && shippedDay < from) || (to && shippedDay > to) || (hours.length && !hours.includes(shippedHour)))) return []
       const snapshot = shipment.snapshot as unknown as ShipmentSnapshot
       const replenished = snapshot.orders.filter(order => order.replenishesFreeStock).flatMap(order => order.items)
-      const items = totals([...snapshot.freeItems, ...replenished])
+      const items = totals([...(shipment.freeCancelledAt ? [] : snapshot.freeItems), ...replenished])
       return items.length ? [{ ...shipment, items, replenished: countItems(replenished) }] : []
     })
     renderPdf(res, 'sumar-cozonaci.pdf', pdf => {

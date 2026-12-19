@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import test from 'node:test'
@@ -65,40 +66,62 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   assert.equal((await request(day, undefined, 'shop')).status, 403)
   assert.equal((await request(daily + '&days=2026-12-21')).status, 400)
   const first = await (await request(day)).json()
-  assert.deepEqual(first.groups[0].totals, [100, 80])
+  assert.deepEqual(first.groups[0].totals, [100])
   const waiting = request(day + '&cursor=' + first.cursor + '&version=' + first.version)
   await request('/dispatch', {})
   const second = await (await waiting).json()
-  assert.deepEqual(second.groups[0].rows[0].values, [100, 90])
+  assert.deepEqual(second, { cursor: second.cursor, version: first.version })
+  assert.notEqual(second.cursor, first.cursor)
   await request('/orders', {})
   const third = await (await request(day)).json()
-  assert.deepEqual(third.groups[0].totals, [105, 90])
+  assert.deepEqual(third.groups[0].totals, [105])
   const both = await (await request(day + ',' + tomorrow)).json()
-  assert.deepEqual(both.groups.map((g: any) => g.totals), [[105, 90], [6, 0]])
+  assert.deepEqual(both.groups.map((g: any) => g.totals), [[105], [6]])
   assert.equal(both.groups[1].rows[0].name, manual.name)
   const total = await (await request(daily)).json()
-  assert.deepEqual(total.groups[0].totals, [111, 90])
+  assert.deepEqual(total.groups[0].totals, [111])
   const plan = await (await request('/overview?kind=production' + range)).json()
-  assert.deepEqual(plan.groups.map((g: any) => g.totals), [[15, 3, 12, 0], [0, -2, 2, 0]])
+  assert.deepEqual(plan.groups.map((g: any) => g.totals), [[12], [2]])
+  const gross = await (await request('/overview?kind=production&mode=ordered' + range)).json()
+  assert.deepEqual(gross.groups.map((g: any) => g.totals), [[105], [6]])
+  assert.equal((await request('/print', { ...both, printDay: '2026-12-22' })).status, 400)
   assert.equal((await request('/print', first)).status, 409)
   assert.equal((await request('/print', both, 'shop')).status, 403)
   const printOrder = { kind: 'order', id: '1' }
   assert.equal((await request('/print', printOrder, 'other-shop')).status, 404)
   assert.equal(messages.length, 0)
-  for (const payload of [both, total, plan, printOrder]) {
+  for (const payload of [{ ...both, printDay: tomorrow }, both, total, plan, gross, printOrder]) {
     const response = await request('/print', { ...payload, recipientEmail: 'ignore@example.invalid' }, payload === printOrder ? 'shop' : 'admin')
     assert.deepEqual(await response.json(), { emailSent: true })
   }
-  assert.equal(messages.length, 4)
+  assert.equal(messages.length, 6)
   for (const message of messages) {
     assert.match(message, /To: printer@example\.invalid/)
     assert.doesNotMatch(message, /ignore@example/)
     assert.match(message, /filename="[^"]+\.pdf"\r\n\r\nJVBER/)
+  }
+  // Check the actual MIME attachments when Poppler is installed.
+  if (!spawnSync('pdftotext', ['-v']).error) {
+    const texts = messages.map(message => {
+      const file = Buffer.from(message.split(/filename="[^"]+\.pdf"\r\n\r\n/)[1].split(/\r?\n--/)[0], 'base64')
+      const pdf = spawnSync('pdftotext', ['-layout', '-', '-'], { input: file })
+      assert.equal(pdf.status, 0)
+      return pdf.stdout.toString()
+    })
+    for (const text of texts.slice(0, 3)) assert.doesNotMatch(text, /trimise|de trimis/i)
+    assert.match(texts[0], /Măr și scorțișoară\s+6/)
+    assert.doesNotMatch(texts[0], /NCSR/)
+    assert.match(texts[1], /NCSR\s+105/)
+    assert.match(texts[1], /Măr și scorțișoară\s+6/)
+    assert.match(texts[2], /Total general[\s\S]+Total\s+111/)
+    assert.match(texts[3], /Necesar rămas[\s\S]+ora României[\s\S]+NCSR\s+12/)
+    assert.match(texts[4], /Total comandat[\s\S]+NCSR\s+105/)
+    assert.match(texts[5], /#1C[\s\S]+NCSR\s+80/)
   }
   recipientEmail = 'invalid'
   assert.equal((await request('/print', plan)).status, 422)
   recipientEmail = 'printer@example.invalid'
   fail = true
   assert.equal((await request('/print', plan)).status, 502)
-  assert.equal(messages.length, 4)
+  assert.equal(messages.length, 6)
 })

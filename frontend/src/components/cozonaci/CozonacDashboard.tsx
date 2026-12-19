@@ -4,6 +4,7 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
 import CozonacOrderForm, { CozonacOrderEditor } from './CozonacOrderForm'
+import { CancelOrderButton, ConfirmCorrection, FreeHistory, StockAlerts } from './CozonacCorrections'
 import CozonacPrint from './CozonacPrint'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
@@ -19,6 +20,7 @@ const filterField = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 max-w-full te
 
 function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () => Promise<void> }) {
   const [productKey, setProductKey] = useState('')
+  const [physical, setPhysical] = useState<string>()
   const [quantity, setQuantity] = useState('1')
   const [working, setWorking] = useState(false)
   const [status, setStatus] = useState('')
@@ -31,23 +33,27 @@ function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () =>
   const selectedProduct = products.find(product => product.key === productKey) ?? products[0]
   const amount = Number(quantity)
   const selectedBalance = selectedProduct && balanceByProduct.get(selectedProduct.key)
+  const current = selectedBalance?.quantity ?? 0
+  const counted = Number(physical)
+  const validCount = !!physical?.trim() && Number.isInteger(counted) && counted >= 0 && counted <= 10000
   const canUndo = (selectedBalance?.soldSinceSet ?? 0) > 0
   const saleLimit = data.role === 'LABORATORY' ? Math.min(10000, selectedBalance?.quantity ?? 0) : 10000
   const { save, pending } = useStockRequest()
   const disabled = working || !selectedProduct || !!pending
 
-  async function changeStock(kind: 'sell' | 'undo', units: number) {
-    if (!ownLocationId || !selectedProduct || working || !Number.isSafeInteger(units) || units < 1) return
+  async function changeStock(kind: 'sell' | 'undo' | 'count', units: number) {
+    if (!ownLocationId || !selectedProduct || working || !Number.isSafeInteger(units) || units < (kind === 'count' ? 0 : 1)) return
     setError('')
     setStatus('')
     setWorking(true)
     try {
       await save({
         locationId: ownLocationId,
-        kind,
+        kind, ...(kind === 'count' && { expected: current }),
         items: [{ key: selectedProduct.key, name: selectedProduct.name, size: selectedProduct.size, quantity: units }],
       })
-      setStatus(kind === 'sell' ? 'Vânzarea a fost înregistrată.' : 'Vânzarea a fost anulată.')
+      if (kind === 'count') setPhysical(undefined)
+      setStatus(kind === 'count' ? 'Stocul fizic a fost actualizat.' : kind === 'sell' ? 'Vânzarea a fost înregistrată.' : 'Vânzarea a fost anulată.')
     } catch (reason) {
       setError(cozonacError(reason, 'Nu am putut înregistra modificarea stocului. Încearcă din nou.'))
     } finally {
@@ -72,7 +78,7 @@ function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () =>
       </div>
       {products.length ? (
         <fieldset>
-          <legend className="mb-2 text-sm font-semibold">Sortiment pentru vânzare</legend>
+          <legend className="mb-2 text-sm font-semibold">{physical === undefined ? 'Sortiment pentru vânzare' : 'Sortiment pentru inventar'}</legend>
           <div className="flex flex-wrap gap-2">
             {products.map(product => {
               const value = balanceByProduct.get(product.key)?.quantity ?? 0
@@ -83,6 +89,7 @@ function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () =>
                   className={`inline-flex min-h-11 max-w-full items-center gap-2 rounded-full border px-3 py-1.5 text-left text-sm font-bold focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700 disabled:opacity-70 ${selected ? 'border-purple-700 bg-purple-100 text-purple-950' : 'border-transparent bg-primary text-secondary hover:bg-purple-50'}`}
                   onClick={() => {
                     setProductKey(product.key)
+                    if (physical !== undefined) setPhysical('')
                     setError('')
                     setStatus('')
                   }}
@@ -101,10 +108,31 @@ function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () =>
       {data.role === 'LABORATORY' && amount > saleLimit && amount <= 10000 && (
         <p role="status" className="text-sm font-semibold text-amber-900">Stoc insuficient în laborator. Disponibil: {saleLimit}.</p>
       )}
-      <div className="grid items-end gap-3 sm:grid-cols-[auto_1fr]">
+      {data.role === 'STORE' && selectedProduct && <div>
+        <button type="button" className={secondaryButton} disabled={disabled} aria-expanded={physical !== undefined}
+          onClick={() => { setPhysical(physical === undefined ? '' : undefined); setStatus(''); setError('') }}>
+          {physical === undefined ? 'Introdu stoc' : 'Înapoi la vânzări'}
+        </button>
+        {physical !== undefined && <form className="mt-3 space-y-3 rounded-xl bg-purple-50 p-3" onSubmit={event => {
+          event.preventDefault()
+          if (validCount) void changeStock('count', counted)
+        }}>
+          <p className="[overflow-wrap:anywhere]"><strong>{selectedProduct.name}</strong> · Stoc curent <strong>{current}</strong></p>
+          <label className="block font-bold">Stoc introdus
+            <input required type="number" inputMode="numeric" min="0" max="10000" step="1" className={filterField}
+              disabled={disabled} value={physical} onChange={event => setPhysical(event.target.value)} />
+          </label>
+          {validCount && <p aria-live="polite">Diferență <strong>{counted > current ? '+' : ''}{counted - current}</strong></p>}
+          <button type="submit" className={primaryButton} disabled={disabled || !validCount}>Salvează stocul</button>
+        </form>}
+      </div>}
+      {physical === undefined && <div className="grid items-end gap-3 sm:grid-cols-[auto_1fr]">
         <div className="grid grid-cols-2 gap-2">
           <button type="button" className={primaryButton} disabled={disabled || saleLimit < 1} onClick={() => void changeStock('sell', 1)}>+1 Vânzare</button>
-          <button type="button" className={secondaryButton} disabled={disabled || !canUndo} onClick={() => void changeStock('undo', 1)}>−1 Anulează</button>
+          <ConfirmCorrection label="−1 Anulează" disabled={disabled || !canUndo} run={() => changeStock('undo', 1)}>
+            <p>Se anulează o bucată din ultima vânzare disponibilă pentru <strong>{selectedProduct?.name}</strong>.</p>
+            <p>Stoc la liber · {current} → {current + 1}</p>
+          </ConfirmCorrection>
         </div>
         <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
           event.preventDefault()
@@ -115,16 +143,18 @@ function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () =>
           </label>
           <button type="submit" className={secondaryButton} disabled={disabled || !Number.isSafeInteger(amount) || amount < 1 || amount > saleLimit}>Înregistrează vânzarea</button>
         </form>
-      </div>
+      </div>}
       {error && <p className="text-sm font-semibold text-red-800" role="alert">{error}</p>}
       {pending && <div className="space-y-2 rounded-xl bg-amber-50 p-3 text-sm text-amber-950">
-        <p>Nu am primit confirmarea pentru {pending.kind === 'undo' ? 'anularea vânzării' : 'vânzare'} · {pending.items[0].quantity} × {pending.items[0].name}.</p>
+        <p>Nu am primit confirmarea pentru {pending.kind === 'count' ? 'inventar' : pending.kind === 'undo' ? 'anularea vânzării' : 'vânzare'} · {pending.items[0].quantity} × {pending.items[0].name}.</p>
         <button type="button" className={secondaryButton} disabled={working}
-          onClick={() => void changeStock(pending.kind === 'undo' ? 'undo' : 'sell', pending.items[0].quantity)}>
+          onClick={() => void changeStock(pending.kind === 'count' ? 'count' : pending.kind === 'undo' ? 'undo' : 'sell', pending.items[0].quantity)}>
           Reîncearcă aceeași operație
         </button>
       </div>}
       {status && <p className="text-sm font-semibold text-green-800" role="status">{status}</p>}
+      <FreeHistory type="sales" refresh={refresh} version={data.version} />
+      <FreeHistory type="counts" refresh={refresh} version={data.version} />
     </section>
   )
 }
@@ -270,6 +300,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
         {role !== 'ADMIN' && order.canEdit && (
           <Link className={`${secondaryButton} inline-flex items-center`} to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>
         )}
+        {role !== 'ADMIN' && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
         {opened && order.cakeOrderId && <OrderAssociations key={order.cakeOrderId} order={order} admin={role === 'ADMIN'} />}
         {laboratory && (
           <div className="flex flex-wrap items-center gap-2">
@@ -563,6 +594,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
 
       {data && !formOpen && !quickProtocol && (
         <>
+          {laboratory && <StockAlerts data={data} refresh={refresh} />}
           {operator && <>
             <nav className="grid grid-cols-2 gap-2 sm:flex" aria-label="Secțiuni cozonaci">
               <button type="button" aria-pressed={staffView === 'orders'} aria-controls="cozonac-orders-panel"
@@ -577,14 +609,14 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
             <div className="cozonac-heading flex flex-wrap items-center justify-between gap-2 py-2">
               {central && !invalidRange && <div>
                 <h2 className="text-xl font-bold">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</h2>
-                <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat în laborator</p>
+                {!showDaily && <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat în laborator</p>}
                 <p className="text-xs font-semibold text-secondary/80">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</p>
               </div>}
               {store && <div>
                 <h2 id="cozonac-orders-title" className="text-xl font-bold">Programul comenzilor</h2>
                 {data.ownLocationId && <p className="text-sm text-secondary/80">Totaluri pentru {data.locations.find(location => location.id === data.ownLocationId)?.name ?? 'cofetăria ta'}.</p>}
               </div>}
-              <div className="flex min-w-0 flex-wrap gap-2">
+              <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 {central && <button type="button" className="cozonac-toggle" aria-expanded={showDaily} aria-controls="cozonac-daily"
                   onClick={() => setOrderPanel(showDaily ? null : 'daily')}>Situație pe zile</button>}
                 {central && <button type="button" className="cozonac-toggle" aria-expanded={showOrderDetails} aria-controls="cozonac-schedule-details"
@@ -639,7 +671,16 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
                 {remaining === 1 ? 'cozonac rămas de trimis' : 'cozonaci rămași de trimis'}
               </p>
             )}
-            {!invalidRange && days.length === 0 && <p className="py-2 text-sm">Nu sunt comenzi de cozonaci în perioada selectată.</p>}
+            {!invalidRange && data.cancelledOrders?.filter(order => (!locationId || order.locationId === locationId)
+              && order.pickupDay >= from && order.pickupDay <= to).map(order => (
+              <details key={order.id} className="rounded-xl border border-red-100 bg-red-50 p-3">
+                <summary className="cursor-pointer"><strong>#{order.number}C · Anulată</strong> · {order.clientName} · {shortDay(order.pickupDay)}
+                  <span className="block"><CozonacItems items={order.items} /></span></summary>
+                <p>{order.locationName} · {order.pickupTime} · {order.notes}</p>
+                <CozonacPrint admin={admin} title={'Comandă anulată #' + order.number + 'C'} request={{ kind: 'order', id: order.id }} />
+              </details>
+            ))}
+            {!invalidRange && days.length === 0 && <p className="py-2 text-sm">Nu sunt comenzi active de cozonaci în perioada selectată.</p>}
             {days.map(({ day, remaining, total, locations }) => (
               <details key={day} className="rounded-xl border border-secondary/15 bg-primary/60">
                 <summary className="cursor-pointer rounded-xl p-3 font-bold text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700">

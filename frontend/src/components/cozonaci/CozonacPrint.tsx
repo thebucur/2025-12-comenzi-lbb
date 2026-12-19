@@ -2,9 +2,11 @@ import { useEffect, useId, useRef, useState } from 'react'
 import api, { orderEditAuthorization } from '../../services/api'
 import { cozonacError } from './cozonacApi'
 import { button, primary } from './adminStyles'
+import { formatBucharestDate } from '../../utils/date'
 
 type PrintRequest = { kind: 'order'; id: string } | {
   kind: 'daily' | 'production'; from: string; to: string; days: string[]; version: string
+  mode?: 'remaining' | 'ordered'; printDay?: string
 }
 
 export default function CozonacPrint({ request, admin, label = 'Printează comanda', title, disabled }: {
@@ -44,6 +46,11 @@ export default function CozonacPrint({ request, admin, label = 'Printează coman
     {selected && <dialog ref={dialog} onClose={() => setSelected(undefined)} aria-labelledby={heading} onCancel={event => { if (busy) event.preventDefault() }}
       className="m-auto w-[calc(100%-2rem)] max-w-md rounded-3xl bg-white p-6 text-left text-secondary shadow-xl backdrop:bg-black/50">
       <h2 id={heading} className="text-xl font-bold">{title}</h2>
+      {selected.kind !== 'order' && !selected.printDay && <p className="mt-1 text-sm font-semibold">
+        {selected.days.length ? selected.days.map(day => formatBucharestDate(day, { day: 'numeric', month: 'long', year: 'numeric' })).join(' · ')
+          : (selected.kind === 'daily' ? 'Total general · ' : '') + [selected.from, selected.to].map(day =>
+            formatBucharestDate(day, { day: 'numeric', month: 'short', year: 'numeric' })).join(' – ')}
+      </p>}
       <div className="my-5 text-base font-normal" aria-live="polite">
         {result ? <p role={result.ok ? 'status' : 'alert'} className={result.ok ? 'text-emerald-800' : 'text-red-800'}>{result.message}</p>
           : busy ? 'Se trimite PDF-ul…' : 'Trimiți PDF-ul la adresa de print configurată?'}

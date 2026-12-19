@@ -81,6 +81,14 @@ router.post('/print', async (req, res) => {
         throw new CozonacInputError('Cifrele s-au schimbat. Verifică raportul actualizat și confirmă din nou.', 409)
       }
       const daily = report.kind === 'daily'
+      const day = req.body.printDay
+      if (day !== undefined) {
+        const index = report.days.indexOf(day)
+        if (!daily || index < 0) throw new CozonacInputError('Alege o zi din selecția afișată.')
+        report.groups = [report.groups[index]]
+        report.from = report.to = day
+        report.days = [day]
+      }
       subject = daily ? 'Cozonaci · Situație pe zile' : 'Cozonaci · Necesar de producție'
       filename = (daily ? 'situatie-' : 'necesar-') + report.from + '-' + report.to + '.pdf'
       pdf = await overviewPdf(report)

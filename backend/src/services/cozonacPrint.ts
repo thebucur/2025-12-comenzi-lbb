@@ -85,14 +85,16 @@ function documentPdf(title: string, subtitle: string, columns: string[], groups:
 }
 
 export function overviewPdf(report: Overview) {
-  const period = date.format(new Date(report.from)) + ' - ' + date.format(new Date(report.to))
+  const period = date.format(new Date(report.from)) + (report.from === report.to ? '' : ' - ' + date.format(new Date(report.to)))
+  const mode = report.mode === 'ordered' ? 'Total comandat' : 'Necesar rămas'
   return documentPdf(report.kind === 'daily' ? 'Situație pe zile' : 'Necesar de producție',
-    'Cozonaci · ' + period, report.columns, report.groups)
+    (report.kind === 'daily' ? 'Cozonaci' : mode) + ' · ' + period, report.columns, report.groups)
 }
 
 export function orderPdf(order: CozonacOrder) {
   const items = order.items as unknown as CozonacItem[]
   const details = [
+    order.cancelledAt && 'Anulată · ' + generated.format(order.cancelledAt),
     reportDestination(order) + (order.address ? ' · ' + order.address : ''),
     order.clientName + (order.phone ? ' · ' + order.phone : ''),
     order.staffName && 'Preluată de ' + order.staffName,

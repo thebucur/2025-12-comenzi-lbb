@@ -95,6 +95,8 @@ model CozonacOrder {
   sentFrom        String?
   deliveredAt     DateTime?
   dispatchId      String?
+  cancelledAt     DateTime?
+  cancelledById   String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -122,6 +124,13 @@ model CozonacBalance {
 }
 
 model CozonacMovement {
+  sequence   Int      @unique @default(autoincrement())
+  actorName  String?
+  difference Int?
+  closedAt   DateTime?
+  closedById String?
+  saleId     String?  @unique
+  @@index([kind, closedAt])
   location Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
   requestId String? @unique
   requestHash String?
@@ -137,6 +146,8 @@ model CozonacMovement {
 }
 
 model CozonacDispatch {
+  freeCancelledAt   DateTime?
+  freeCancelledById String?
   freeSheetId String?
   freeSheet CozonacDispatch? @relation("FreeShipments", fields: [freeSheetId], references: [id], onDelete: Restrict)
   freeShipments CozonacDispatch[] @relation("FreeShipments")

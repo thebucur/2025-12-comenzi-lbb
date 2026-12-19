@@ -11,6 +11,7 @@ import { button, primary, input, categoryCard, categoryHeading, categoryBody, da
 import { openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacPrint from './CozonacPrint'
+import { CancelOrderButton, FreeHistory } from './CozonacCorrections'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
 
@@ -205,6 +206,13 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
       await postWithRequestId('dispatch', { ids, locationId: group.locationId, freeItems: [] })
       selectDeliveryOrders(orders, true)
     } else {
+      const adjustments = orders.map(order => {
+        const destination = order.sentFrom === 'lab'
+          ? 'Laborator +' + (order.deliveredAt && order.method === 'pickup' ? ' / ' + order.locationName + ' −' : '')
+          : order.deliveredAt ? 'Stoc neschimbat' : order.locationName + ' +'
+        return '#' + order.number + 'C · ' + destination + ' · ' + order.items.map(item => item.quantity + ' × ' + item.name).join(', ')
+      })
+      if (!window.confirm('Retragi trimiterea?\n' + adjustments.join('\n'))) return
       await api.post('/cozonaci/unship', { ids }, orderEditAuthorization())
       selectDeliveryOrders(orders, false, false)
     }
@@ -278,7 +286,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
               onChange={() => void action(() => setShipped(group, !allShipped), undefined, group.id)} />
             Trimis
           </label>}
-          {!direct && partlyShipped && <button type="button" className="min-h-11 text-sm font-semibold text-purple-800 underline" disabled={busy}
+          {!direct && (partlyShipped || allShipped) && <button type="button" className="min-h-11 text-sm font-semibold text-purple-800 underline" disabled={busy}
             onClick={() => void action(() => setShipped(group, false), undefined, group.id)}>Retrage trimiterea</button>}
         </div>
       </div>
@@ -297,6 +305,9 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
               <CozonacItems items={order.items} />
               <ShippingStatus order={order} />
               <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
+              {!admin && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
+              {!admin && order.sentAt && <button type="button" className={button} disabled={busy}
+                onClick={() => void action(() => setShipped({ ...group, orders: [order] }, false), undefined, group.id)}>Retrage trimiterea #{order.number}C</button>}
               {order.deliveredAt && !order.sentAt && <span className={`${pill} bg-amber-100 text-amber-950`}>Predată · de trimis</span>}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
               {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
@@ -405,6 +416,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
             </>}
           </div>
         </div>}
+        <FreeHistory type="lots" refresh={refresh} version={data.version} />
         <section className="space-y-2 rounded-xl border border-secondary/15 bg-white p-3" aria-labelledby="delivery-draft-title">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 id="delivery-draft-title" className="font-bold text-secondary">Fișă de livrare</h3>

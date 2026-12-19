@@ -18,6 +18,17 @@ for (const engine of [chromium, webkit]) {
     })))
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/cozonaci/overview')) {
+        const { from, to, kind, mode, days } = Object.fromEntries(url.searchParams)
+        const rows = Array.from({ length: 14 }, (_, i) => ({
+          key: String(i), name: i ? 'Sortiment ' + i : 'Cozonac cu nuci, ciocolată, scorțișoară și portocale confiate',
+          values: [i + 1],
+        }))
+        return route.fulfill({ json: {
+          from, to, kind, mode, days: days?.split(',') ?? [], cursor: 'next', version: 'v1',
+          groups: [{ label: kind === 'daily' ? '20 decembrie' : 'Cozonaci mari', totals: [105], rows }],
+        } })
+      }
       if (url.pathname.endsWith('/cozonaci/orders/1/edit')) {
         return route.fulfill({ json: {
           id: '1', number: 2, method: 'pickup', clientName: 'Test', locationId: site.id,
@@ -42,6 +53,21 @@ for (const engine of [chromium, webkit]) {
       return route.abort()
     })
     await page.goto('http://localhost/cozonaci')
+    const daily = page.locator('#cozonac-daily')
+    await daily.locator('dd').first().waitFor()
+    assert.equal(await daily.locator('dl').count(), 1)
+    assert.equal(await daily.locator('dt strong').count(), 14)
+    assert.ok(await daily.locator('dt').first().evaluate(el => el.clientHeight > 30 && el.scrollWidth <= el.clientWidth))
+    const right = await daily.locator('dd').evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().right))
+    assert.ok(right[0] <= 360 && right.every(x => Math.abs(x - right[0]) < 1))
+    const production = page.getByRole('heading', { name: 'Necesar de producție' })
+    await production.click()
+    const plan = page.getByRole('region', { name: 'Necesar de producție' })
+    await plan.locator('dd').first().waitFor()
+    await plan.evaluate(el => { el.scrollIntoView({ block: 'start' }); window.scrollBy(0, 120) })
+    assert.ok(await production.evaluate(el => Math.abs(el.closest('summary').getBoundingClientRect().top) < 2))
+    assert.ok(await plan.evaluate(el => el.scrollHeight <= el.clientHeight + 1))
+    await production.click()
     const dispatch = page.locator('#cozonac-dispatch')
     await dispatch.locator(':scope > summary').click()
     const menu = dispatch.getByRole('region', { name: 'Pregătire și expediere' })

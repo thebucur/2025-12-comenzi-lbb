@@ -5,6 +5,7 @@ import { isLaboratory, requireOperationsView } from '../middleware/order-edit-se
 import { COZONAC_LAB, CozonacInputError, parseCozonacItems, type CozonacItem } from '../utils/cozonacOrders'
 import { CozonacOperationError, deriveCozonacBalance, type StockChange } from '../utils/cozonacStock'
 import { cozonacRequestHash } from '../utils/cozonacRequests'
+import { saleLedger } from '../services/cozonacSales'
 
 const router = Router()
 const MAX_ORDERS_PER_DISPATCH = 100
@@ -69,7 +70,7 @@ async function locationName(tx: Prisma.TransactionClient, locationId: string, sa
 }
 
 async function findOrders(tx: Prisma.TransactionClient, ids: string[]) {
-  const orders = await tx.cozonacOrder.findMany({ where: { id: { in: ids } }, orderBy: { number: 'asc' } })
+  const orders = await tx.cozonacOrder.findMany({ where: { id: { in: ids }, cancelledAt: null }, orderBy: { number: 'asc' } })
   if (orders.length !== ids.length) throw new CozonacOperationError(404, 'Cel puțin o comandă selectată nu a fost găsită.')
   return orders
 }
@@ -85,7 +86,10 @@ function groupedItems(lines: CozonacItem[]) {
 }
 
 async function updateBalances(tx: Prisma.TransactionClient, locationId: string, lines: CozonacItem[], change: StockChange, actor: Actor,
-  { request, confirmedDeficits }: {
+  { request, confirmedDeficits, expected, saleId, resetKeys }: {
+    expected?: number
+    saleId?: string
+    resetKeys?: Set<string>
     request?: { requestId: string; requestHash: string }
     confirmedDeficits?: Record<string, number>
   } = {}) {
@@ -94,9 +98,14 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
   const existing = new Map((await tx.cozonacBalance.findMany({
     where: { locationId, key: { in: items.map(item => item.key) } },
   })).map(balance => [balance.key, balance]))
+  const before = existing.get(items[0].key)?.quantity ?? 0
+  if (change === 'count' && expected !== before) {
+    throw new CozonacOperationError(409, 'Stocul s-a schimbat. Verifică diferența și confirmă din nou.')
+  }
   const changes = items.map(item => ({
     item,
-    newBalance: deriveCozonacBalance(existing.get(item.key) ?? { quantity: 0, soldSinceSet: 0 }, change, item.quantity, item.name),
+    newBalance: deriveCozonacBalance(existing.get(item.key) ?? { quantity: 0, soldSinceSet: 0 },
+      change === 'cancel-sale' && !resetKeys?.has(item.key) ? 'undo' : change, item.quantity, item.name),
   }))
   if (locationId === COZONAC_LAB.id) {
     for (const { item, newBalance } of changes) {
@@ -120,6 +129,8 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
   }
   await tx.cozonacMovement.create({ data: {
     locationId, kind: change === 'dispatch-free' ? 'dispatch' : change, actorId: actor.id, items,
+    actorName: actor.username, saleId,
+    ...(change === 'count' && { difference: items[0].quantity - before }),
     ...(request && { ...request, result: balances.map(row => ({ ...row, updatedAt: row.updatedAt.toISOString() })) }),
   } })
   return balances
@@ -272,7 +283,7 @@ async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor:
     throw new CozonacOperationError(403, 'Contul nu poate preda comenzile acestei locații.')
   }
   const scope = isLaboratory(actor) ? {} : { locationId: actor.locationId!, method: 'pickup' }
-  const where = { ...scope, id: { in: ids } }
+  const where = { ...scope, id: { in: ids }, cancelledAt: null }
   const query = { where, orderBy: { number: 'asc' } } as const
   const orders = await tx.cozonacOrder.findMany(query)
   if (orders.length !== ids.length) {
@@ -320,10 +331,13 @@ router.post('/stock', operation(async (req, actor) => {
   const locationId = readIdentifier(req.body?.locationId, 'ID-ul locației')
   const requestId = readIdentifier(req.body?.requestId, 'ID-ul cererii')
   const kind: unknown = req.body?.kind
-  if (kind !== 'set' && kind !== 'produce' && kind !== 'sell' && kind !== 'undo') {
+  if (kind !== 'set' && kind !== 'produce' && kind !== 'sell' && kind !== 'undo' && kind !== 'count') {
     throw new CozonacOperationError(400, 'Operațiunea de stoc este invalidă.')
   }
   if (kind === 'set' || kind === 'produce') laboratoryOnly(actor)
+  if (kind === 'count' && (actor.role !== 'STORE' || actor.locationId !== locationId || locationId === COZONAC_LAB.id)) {
+    throw new CozonacOperationError(403, 'Poți introduce stoc doar în cofetăria proprie.')
+  }
   const sale = kind === 'sell' || kind === 'undo'
   if (sale) {
     const allowed = locationId === COZONAC_LAB.id
@@ -335,11 +349,15 @@ router.post('/stock', operation(async (req, actor) => {
     throw new CozonacOperationError(400, 'Operațiunea nu este disponibilă pentru locația selectată.')
   }
   const rawItems: unknown = req.body?.items
-  const items = parseCozonacItems(rawItems, { allowZero: kind === 'set' })
+  const items = parseCozonacItems(rawItems, { allowZero: kind === 'set' || kind === 'count' })
+  const expected = req.body.expected
+  if (kind === 'count' && (!Array.isArray(rawItems) || rawItems.length !== 1 || !Number.isSafeInteger(expected))) {
+    throw new CozonacOperationError(400, 'Verifică stocul curent și selectează un singur sortiment.')
+  }
   if (kind === 'set' && Array.isArray(rawItems) && items.length !== rawItems.length) {
     throw new CozonacOperationError(400, 'Completează o singură cantitate de stoc pentru fiecare sortiment.')
   }
-  const requestHash = cozonacRequestHash([locationId, kind], items)
+  const requestHash = cozonacRequestHash(kind === 'count' ? [locationId, kind, expected] : [locationId, kind], items)
   return transaction(async tx => {
     const saved = await tx.cozonacMovement.findUnique({
       where: { requestId }, select: { actorId: true, requestHash: true, result: true },
@@ -351,7 +369,120 @@ router.post('/stock', operation(async (req, actor) => {
       return { balances: saved.result }
     }
     await locationName(tx, locationId, sale)
-    return { balances: await updateBalances(tx, locationId, items, kind, actor, { request: { requestId, requestHash } }) }
+    return { balances: await updateBalances(tx, locationId, items, kind, actor, { expected, request: { requestId, requestHash } }) }
+  })
+}))
+
+function ownSite(actor: Actor) {
+  if (isLaboratory(actor)) return COZONAC_LAB.id
+  if (actor.role === 'STORE' && actor.locationId && actor.locationId !== COZONAC_LAB.id) return actor.locationId
+  throw new CozonacOperationError(403, 'Nu ai acces la stocul acestei locații.')
+}
+
+router.get('/free-history', operation(async (req, actor) => {
+  const { type } = req.query
+  const after = req.query.after ? readIdentifier(req.query.after, 'Cursorul') : undefined
+  const pageSize = 30
+  const page = { take: pageSize + 1, ...(after && { cursor: { id: after }, skip: 1 }) }
+  const paginate = <T extends { id: string }>(rows: T[]) => ({
+    movements: rows.slice(0, pageSize), next: rows.length > pageSize ? rows[pageSize - 1].id : null,
+  })
+  if (type === 'lots') {
+    laboratoryOnly(actor)
+    const lots = await prisma.cozonacDispatch.findMany({
+      ...page, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      where: { AND: [{ snapshot: { path: ['type'], equals: 'shipment' } }, { snapshot: { path: ['freeItems'], not: [] } }] },
+      select: { id: true, locationName: true, createdAt: true, freeCancelledAt: true, snapshot: true },
+    })
+    return paginate(lots.map(({ snapshot, freeCancelledAt, ...lot }) => ({
+      ...lot, items: (snapshot as unknown as { freeItems: CozonacItem[] }).freeItems, cancelledAt: freeCancelledAt,
+    })))
+  }
+  if (type === 'counts') {
+    const rows = await prisma.cozonacMovement.findMany({
+      ...page, orderBy: { sequence: 'desc' },
+      where: { kind: 'count', ...(isLaboratory(actor) ? {} : { locationId: ownSite(actor) }) },
+      select: { id: true, createdAt: true, actorName: true, items: true, difference: true, location: { select: { name: true } } },
+    })
+    return paginate(rows.map(({ location, ...row }) => ({ ...row, locationName: location.name })))
+  }
+  if (type !== 'sales') throw new CozonacOperationError(400, 'Alege istoricul dorit.')
+  const locationId = ownSite(actor)
+  const selected = await prisma.cozonacMovement.findMany({
+    ...page, where: { locationId, kind: 'sell' }, orderBy: { sequence: 'desc' }, select: { id: true, sequence: true },
+  })
+  if (!selected.length) return paginate([])
+  const { sales } = await saleLedger(prisma, locationId, selected[selected.length - 1].sequence)
+  return paginate(selected.map(row => sales.get(row.id)!))
+}))
+
+router.post('/stock-alerts/:id/close', operation(async (req, actor) => {
+  laboratoryOnly(actor)
+  const id = readIdentifier(req.params.id, 'ID-ul ajustării')
+  await prisma.cozonacMovement.updateMany({
+    where: { id, kind: 'count', closedAt: null, difference: { not: 0 } },
+    data: { closedAt: new Date(), closedById: actor.id },
+  })
+  return { closed: true }
+}))
+
+router.post('/sales/:id/cancel', operation(async (req, actor) => {
+  const locationId = ownSite(actor)
+  const saleId = readIdentifier(req.params.id, 'ID-ul vânzării')
+  return transaction(async tx => {
+    await locationName(tx, locationId, true)
+    const source = await tx.cozonacMovement.findFirst({
+      where: { id: saleId, locationId, kind: 'sell' }, select: { sequence: true },
+    })
+    if (!source) throw new CozonacOperationError(404, 'Vânzarea nu este disponibilă.')
+    const { sales, lastCount } = await saleLedger(tx, locationId, source.sequence)
+    const sale = sales.get(saleId)!
+    const { remaining } = sale
+    if (!remaining.length) return { cancelled: true }
+    if (cozonacRequestHash([], parseCozonacItems(req.body?.items)) !== cozonacRequestHash([], remaining)) {
+      throw new CozonacOperationError(409, 'Vânzarea a fost corectată între timp. Verifică din nou cantitățile.')
+    }
+    const resetKeys = new Set(remaining.filter(item => (lastCount.get(item.key) ?? 0) > sale.sequence).map(item => item.key))
+    await updateBalances(tx, locationId, remaining, 'cancel-sale', actor, { saleId, resetKeys })
+    return { cancelled: true }
+  })
+}))
+
+router.post('/dispatch/:id/cancel-free', operation(async (req, actor) => {
+  laboratoryOnly(actor)
+  const id = readIdentifier(req.params.id, 'ID-ul lotului')
+  return transaction(async tx => {
+    const lot = await tx.cozonacDispatch.findUnique({ where: { id } })
+    const snapshot = lot?.snapshot as unknown as { type: string; freeItems: CozonacItem[] } | undefined
+    if (!lot || snapshot?.type !== 'shipment' || !snapshot.freeItems?.length || lot.locationId === COZONAC_LAB.id) {
+      throw new CozonacOperationError(404, 'Lotul la liber nu este disponibil.')
+    }
+    if (!lot.freeCancelledAt) {
+      const items = parseCozonacItems(snapshot.freeItems)
+      await updateBalances(tx, COZONAC_LAB.id, items, 'return-lot', actor)
+      await updateBalances(tx, lot.locationId, items, 'remove-lot', actor)
+      await tx.cozonacDispatch.update({ where: { id }, data: { freeCancelledAt: new Date(), freeCancelledById: actor.id } })
+    }
+    return { cancelled: true }
+  })
+}))
+
+router.post('/orders/:id/cancel', operation(async (req, actor) => {
+  const id = readIdentifier(req.params.id, 'ID-ul comenzii')
+  return transaction(async tx => {
+    const order = await tx.cozonacOrder.findUnique({ where: { id } })
+    if (!order || !(isLaboratory(actor) || (actor.role === 'STORE' && order.createdById === actor.id))) {
+      throw new CozonacOperationError(404, 'Comanda nu este disponibilă pentru anulare.')
+    }
+    if (order.cancelledAt) return { cancelledAt: order.cancelledAt }
+    if (order.deliveredAt) throw new CozonacOperationError(409, 'Corectează mai întâi predarea comenzii.')
+    if (order.sentAt || order.dispatchId) throw new CozonacOperationError(409, 'Retrage trimiterea înainte de anulare.')
+    if (order.updatedAt.toISOString() !== req.body?.updatedAt) {
+      throw new CozonacOperationError(409, 'Comanda s-a schimbat. Verifică din nou cantitățile.')
+    }
+    return tx.cozonacOrder.update({
+      where: { id }, data: { cancelledAt: new Date(), cancelledById: actor.id }, select: { cancelledAt: true },
+    })
   })
 }))
 

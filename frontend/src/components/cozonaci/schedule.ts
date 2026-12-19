@@ -37,7 +37,8 @@ export const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(
 
 export type StockChange = {
   locationId: string
-  kind: 'sell' | 'undo' | 'set' | 'produce'
+  kind: 'sell' | 'undo' | 'set' | 'produce' | 'count'
+  expected?: number
   items: Array<Omit<CozonacItem, 'key'> & { key?: string }>
 }
 
