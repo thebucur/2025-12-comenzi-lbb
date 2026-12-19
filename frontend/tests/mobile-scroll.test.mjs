@@ -7,7 +7,7 @@ const site = { id: 'lab', name: 'LABORATOR' }
 const item = { key: 'nuca', name: 'Nucă', size: 'large' }
 
 for (const engine of [chromium, webkit]) {
-  test(`mobile scroll reaches both ends of menus and dialogs in ${engine.name()}`, async t => {
+  test(`mobile scroll reaches menus, order actions and dialogs in ${engine.name()}`, async t => {
     const browser = await engine.launch()
     t.after(() => browser.close())
     const page = await browser.newPage({
@@ -18,6 +18,12 @@ for (const engine of [chromium, webkit]) {
     })))
     await page.route('**/*', route => {
       const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/cozonaci/orders/1/edit')) {
+        return route.fulfill({ json: {
+          id: '1', number: 2, method: 'pickup', clientName: 'Test', locationId: site.id,
+          pickupDay: '2026-12-24', pickupTime: '10:00', items: [{ ...item, quantity: 1 }],
+        } })
+      }
       if (url.pathname.endsWith('/cozonaci/bootstrap')) {
         const pickupDay = url.searchParams.get('from')
         const orders = Array.from({ length: 10 }, (_, i) => ({
@@ -40,18 +46,21 @@ for (const engine of [chromium, webkit]) {
     await dispatch.locator(':scope > summary').click()
     const menu = dispatch.getByRole('region', { name: 'Pregătire și expediere' })
     await menu.waitFor()
-    if (engine === chromium) {
+    const session = engine === chromium ? await page.context().newCDPSession(page) : null
+    async function swipe(direction) {
+      for (let i = 0; i <= 12; i++) {
+        await session.send('Input.dispatchTouchEvent', {
+          type: i === 0 ? 'touchStart' : 'touchMove',
+          touchPoints: [{ x: 180, y: 310 + i * direction * 18 }],
+        })
+      }
+    }
+    if (session) {
       // Start both gestures inside the expanded section, away from the page margins.
-      const session = await page.context().newCDPSession(page)
       await menu.evaluate(el => el.scrollIntoView({ block: 'start' }))
       for (const direction of [-1, 1]) {
         const start = await page.evaluate(() => scrollY)
-        for (let i = 0; i <= 12; i++) {
-          await session.send('Input.dispatchTouchEvent', {
-            type: i === 0 ? 'touchStart' : 'touchMove',
-            touchPoints: [{ x: 180, y: 310 + i * direction * 18 }],
-          })
-        }
+        await swipe(direction)
         await page.waitForFunction(([start, direction]) => (start - scrollY) * direction > 100, [start, direction], { timeout: 2500 })
         await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       }
@@ -71,6 +80,35 @@ for (const engine of [chromium, webkit]) {
       assert.ok(await last.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().top >= 0))
       await page.evaluate(() => window.scrollTo(0, 0))
       assert.ok(await first.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight))
+    }
+    for (const [query, label] of [['new=1', 'Salvează comanda'], ['edit=1', 'Salvează modificările']]) {
+      await page.goto('http://localhost/cozonaci?' + query)
+      const save = page.getByRole('button', { name: label, exact: true })
+      await save.waitFor()
+      // Simulate an Android navigation bar overlay with no reported safe-area inset.
+      await page.addStyleTag({ content: 'body::after { content: ""; position: fixed; inset: auto 0 0; height: 64px; z-index: 9999; background: black }' })
+      for (const viewport of [{ width: 360, height: 640 }, { width: 320, height: 480 }, { width: 812, height: 375 }]) {
+        await page.setViewportSize(viewport)
+        const notes = page.getByLabel('Observații (opțional)')
+        await notes.fill('Test')
+        await notes.blur()
+        if (session && viewport.width === 360) {
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight - innerHeight - 130))
+          await swipe(-1)
+          await page.waitForFunction(() => scrollY + innerHeight >= document.documentElement.scrollHeight - 1, null, { timeout: 2500 })
+          await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        } else {
+          await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+        }
+        for (const button of [save, page.getByRole('button', { name: 'Anulează', exact: true })]) {
+          const gap = await button.evaluate(el => {
+            const rect = el.getBoundingClientRect()
+            return rect.top >= 0 ? visualViewport.height - rect.bottom : -1
+          })
+          assert.ok(gap >= 72, `${label} at ${viewport.width}px: only ${gap}px below action`)
+        }
+        await save.tap({ trial: true, timeout: 2500 })
+      }
     }
     await page.goto('http://localhost/?step=1&flow=cake')
     await page.getByRole('button', { name: /Setări/ }).click({ timeout: 5000 })

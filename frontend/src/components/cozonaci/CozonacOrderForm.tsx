@@ -406,7 +406,7 @@ export default function CozonacOrderForm({ data, cake, editing, onCancel, onSave
         </fieldset>
         {error && <p className="text-sm font-semibold text-red-800" role="alert">{error}</p>}
         {conflict && <SavedOrderNotice order={conflict.savedOrder} onKeep={() => onSaved(conflict.savedOrder)} />}
-        <div className="flex flex-wrap justify-between gap-3">
+        <div className="cozonac-order-actions flex flex-wrap justify-between gap-3">
           <button type="button" className="btn-neumorphic rounded-2xl px-6 py-3 font-bold text-secondary md:px-8 md:py-4 md:text-lg" disabled={saving} onClick={onCancel}>Anulează</button>
           <button type="submit" className="btn-active rounded-2xl px-6 py-3 font-bold disabled:opacity-50 md:px-8 md:py-4 md:text-lg" disabled={saving || !!conflict}>{saving ? 'Se salvează…' : editing ? 'Salvează modificările' : 'Salvează comanda'}</button>
         </div>

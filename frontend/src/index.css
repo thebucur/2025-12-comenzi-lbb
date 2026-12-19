@@ -30,6 +30,13 @@
     overscroll-behavior-y: contain;
   }
 
+  @media (pointer: coarse), (max-width: 767px) {
+    /* Android can overlay navigation even when the inset applied by #root is zero. */
+    .cozonac-order-actions {
+      padding-bottom: max(0px, 5rem - env(safe-area-inset-bottom, 0px));
+    }
+  }
+
   .cozonac-heading {
     position: sticky;
     top: 0;
