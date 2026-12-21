@@ -1,4 +1,4 @@
-import type { CozonacOrder, Prisma } from '@prisma/client'
+import { type CozonacOrder, Prisma } from '@prisma/client'
 import { Router, type Request, type Response } from 'express'
 import prisma from '../lib/prisma'
 import { cozonacRequestHash, CozonacReplayConflict, orderRequestHash } from '../utils/cozonacRequests'
@@ -46,13 +46,65 @@ function cakeScope(user: Actor, ownLocation?: string): Prisma.OrderWhereInput {
   } : creator
 }
 
+function historyCursor(value: unknown) {
+  const raw = queryString(value, 10)
+  if (!raw) return null
+  const before = Number(raw)
+  if (!/^\d+$/.test(raw) || before < 1 || before > 2_147_483_647) {
+    throw new CozonacInputError('Pagina de istoric este invalidă.')
+  }
+  return before
+}
+
+router.get('/search', async (req, res) => {
+  try {
+    const user = req.user!
+    const q = queryString(req.query.q, 300)
+    const protocol = queryString(req.query.protocol, 5)
+    const before = historyCursor(req.query.before)
+    if (!['', 'true', 'false'].includes(protocol) || (!q && !protocol)) {
+      throw new CozonacInputError('Filtru de căutare invalid.')
+    }
+    const filters: Prisma.Sql[] = []
+    // Same visibility as the dashboard, including orders entered for another site.
+    if (!isAdmin(user) && !isLaboratory(user)) {
+      filters.push(Prisma.sql`("createdById" = ${user.id} OR "locationId" IN (
+        SELECT id FROM "Location" WHERE id = ${user.locationId} AND "isDeliveryLocation"
+      ))`)
+    }
+    if (protocol) filters.push(Prisma.sql`protocol = ${protocol === 'true'}`)
+    if (before) filters.push(Prisma.sql`number < ${before}`)
+    const match = /^#?(\d+)c?$/i.exec(q)
+    if (match) {
+      const number = Number(match[1])
+      if (number < 1 || number > 2_147_483_647) return res.set('Cache-Control', 'no-store').json({ orders: [], next: null })
+      filters.push(Prisma.sql`number = ${number}`)
+    } else if (q) {
+      // Decompose both forms of Romanian ș/ş and ț/ţ. strpos treats % and _ literally.
+      const accents = '[\u0300-\u036f]'
+      const name = q.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      if (!name) throw new CozonacInputError('Filtru de căutare invalid.')
+      filters.push(Prisma.sql`strpos(lower(regexp_replace(normalize("clientName", NFD), ${accents}, '', 'g')), ${name}) > 0`)
+    }
+    const rows = await prisma.$queryRaw<{ number: number }[]>`
+      SELECT id, number, "locationId", "locationName", method, address, "clientName", phone,
+        "pickupDay", "pickupTime", "staffName", advance, notes, protocol, "cakeOrderId", "cakeOrderNumber",
+        items, "preparedAt", "sentAt", "printedAt", "sentFrom", "deliveredAt", "dispatchId", "cancelledAt", "updatedAt",
+        (${isLaboratory(user)} OR (${user.role === 'STORE'} AND "createdById" = ${user.id})) AS "canEdit"
+      FROM "CozonacOrder"
+      WHERE ${Prisma.join(filters, ' AND ')}
+      ORDER BY number DESC LIMIT ${HISTORY_PAGE_SIZE + 1}
+    `
+    res.set('Cache-Control', 'no-store').json({
+      orders: rows.slice(0, HISTORY_PAGE_SIZE),
+      next: rows.length > HISTORY_PAGE_SIZE ? rows[HISTORY_PAGE_SIZE - 1].number : null,
+    })
+  } catch (error) { sendError(res, error) }
+})
+
 router.get('/my-orders', requireOperator, async (req, res) => {
   try {
-    const raw = queryString(req.query.before, 10)
-    const before = raw ? Number(raw) : null
-    if (before !== null && (!/^\d+$/.test(raw) || before < 1 || before > 2_147_483_647)) {
-      throw new CozonacInputError('Pagina de istoric este invalidă.')
-    }
+    const before = historyCursor(req.query.before)
     const rows = await prisma.cozonacOrder.findMany({
       where: { createdById: req.user!.id, ...(before !== null && { number: { lt: before } }) },
       select: {

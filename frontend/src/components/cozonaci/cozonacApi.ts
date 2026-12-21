@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
 import { stockRequest, type StockChange } from './schedule'
-import type { CozonacBootstrap } from './types'
+import type { CozonacBootstrap, CozonacOrder } from './types'
 
 export function cozonacError(error: unknown, fallback: string) {
   return isAxiosError(error) && typeof error.response?.data?.error === 'string' ? error.response.data.error : fallback
@@ -70,6 +70,56 @@ export function useCozonacBootstrap(admin: boolean, from: string, to: string, di
   }, [refresh, admin, from, to])
 
   return { data, error, refresh }
+}
+
+type SearchPage = { orders: CozonacOrder[]; next: number | null }
+
+export function useOrderSearch(admin: boolean, q: string, protocol: string) {
+  const [results, setResults] = useState<SearchPage>()
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController>()
+
+  const load = useCallback(async (previous?: SearchPage, minRows = 0) => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    setLoading(true)
+    setError('')
+    try {
+      // When an action changes a row, refresh the pages the user already opened.
+      const orders = previous ? [...previous.orders] : []
+      let before: number | null | undefined = previous?.next
+      do {
+        const { data } = await api.get<SearchPage>('/cozonaci/search', {
+          ...orderEditAuthorization(admin), signal: controller.signal,
+          params: { q: q || undefined, protocol: protocol || undefined, before },
+        })
+        if (controller.signal.aborted) return
+        orders.push(...data.orders)
+        before = data.next
+      } while (before && orders.length < minRows)
+      setResults({ orders, next: before })
+    } catch (reason) {
+      if (!controller.signal.aborted) setError(cozonacError(reason, 'Nu am putut căuta comenzile.'))
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }, [admin, q, protocol])
+
+  useEffect(() => {
+    setResults(undefined)
+    setError('')
+    if (!q && !protocol) return
+    setLoading(true)
+    const timer = window.setTimeout(() => void load(), q ? 250 : 0)
+    return () => {
+      window.clearTimeout(timer)
+      request.current?.abort()
+    }
+  }, [load, q, protocol])
+
+  return { results, loading, error, more: () => load(results), refresh: () => load(undefined, results?.orders.length) }
 }
 
 // An ambiguous response must be resolved with the original payload, even if polling has changed the balance.

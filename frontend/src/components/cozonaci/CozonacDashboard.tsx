@@ -8,7 +8,7 @@ import { CancelOrderButton, ConfirmCorrection, FreeHistory, StockAlerts } from '
 import CozonacPrint from './CozonacPrint'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
-import { cozonacError, deliverOrder, useCozonacBootstrap, useStockRequest } from './cozonacApi'
+import { cozonacError, deliverOrder, useCozonacBootstrap, useOrderSearch, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
 import { groupCozonacSchedule, isLabPickup, shiftDay, type CozonacScheduleHour } from './schedule'
 import type { CozonacBootstrap, CozonacCake, CozonacOrder, CozonacRole } from './types'
@@ -17,6 +17,12 @@ const primaryButton = 'btn-active min-h-11 rounded-xl px-5 py-3 text-sm font-bol
 const secondaryButton = 'min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-bold text-secondary hover:bg-purple-100 disabled:opacity-50'
 const scheduleDays = 15
 const filterField = 'input-neumorphic mt-1 min-h-11 w-full min-w-0 max-w-full text-base'
+const shortDay = (day: string) => formatBucharestDate(day, { day: 'numeric', month: 'short', year: 'numeric' })
+const protocolFilters = [
+  { value: '', label: 'Toate' },
+  { value: 'true', label: 'Doar protocol' },
+  { value: 'false', label: 'Fără protocol' },
+]
 
 function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () => Promise<void> }) {
   const [productKey, setProductKey] = useState('')
@@ -215,12 +221,13 @@ function OrderAssociations({ order, admin }: { order: CozonacOrder; admin: boole
 const isStorePickup = (order: CozonacOrder, ownLocationId: string | null) =>
   order.method === 'pickup' && order.locationId === ownLocationId
 
-function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false }: {
+function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false, searchResult = false }: {
   order: CozonacOrder
   role: CozonacRole
   ownLocationId: string | null
   refresh: () => Promise<void>
   handingOffHour?: boolean
+  searchResult?: boolean
 }) {
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
@@ -237,7 +244,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
     : order.sentAt ? (storePickup ? 'De predat' : 'Trimisă')
       : storePickup ? 'Din stocul la liber' : order.preparedAt ? 'Pregătită' : 'În așteptare'
   const method = order.method === 'delivery' ? 'Livrare la adresă' : direct ? 'Ridicare din laborator' : 'Ridicare din cofetărie'
-  const identityId = `cozonac-order-${order.id}`
+  const identityId = `cozonac-${searchResult ? 'result' : 'order'}-${order.id}`
 
   async function deliver() {
     if (!canDeliver || working || handingOffHour) return
@@ -272,21 +279,23 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
     }}>
       <summary className="cursor-pointer rounded-xl px-3 py-3 text-sm marker:text-purple-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700">
         <span className={`ml-1 inline-flex w-[calc(100%-1.25rem)] min-w-0 flex-wrap items-baseline gap-y-1 align-top ${central ? 'gap-x-3' : 'gap-x-2'}`}>
-          <span id={identityId} className="font-bold tabular-nums">{(central || order.pickupTime) && `${order.pickupTime || 'Fără oră'} · `}#{order.number}C</span>
+          <span id={identityId} className="font-bold tabular-nums">{!searchResult && (central || order.pickupTime) && `${order.pickupTime || 'Fără oră'} · `}#{order.number}C</span>
           <span className="min-w-0 break-words font-bold">{order.clientName}</span>
-          {order.items.map(item => <span key={item.key} className="min-w-0 break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{item.quantity} × {item.name}</span>)}
+          {searchResult ? <time dateTime={order.pickupDay} className="tabular-nums">
+            {shortDay(order.pickupDay)}{order.pickupTime && ` · ${order.pickupTime}`}
+          </time> : order.items.map(item => <span key={item.key} className="min-w-0 break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{item.quantity} × {item.name}</span>)}
           {order.cakeOrderNumber != null && <span className="text-xs font-bold text-purple-800">+ Tort #{order.cakeOrderNumber}</span>}
           {order.protocol && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">Protocol</span>}
           {(central || order.method === 'delivery') && <span>{order.method === 'delivery' ? 'Livrare' : 'Ridicare'}</span>}
-          {(central || elsewhere) && <span className={elsewhere ? 'min-w-0 break-words text-xs font-bold text-amber-900' : 'min-w-0 break-words'}>{elsewhere ? `Altă locație · ${order.locationName}` : order.locationName}</span>}
+          {(searchResult || central || elsewhere) && <span className={elsewhere ? 'min-w-0 break-words text-xs font-bold text-amber-900' : 'min-w-0 break-words'}>{elsewhere ? `Altă locație · ${order.locationName}` : order.locationName}</span>}
           {central ? <>
             <ShippingStatus order={order} />
             {order.deliveredAt && <span className="text-xs font-semibold">{status}</span>}
-          </> : !storePickup && <span className="text-xs font-semibold">{status}</span>}
+          </> : (!storePickup || (searchResult && !order.deliveredAt)) && <span className="text-xs font-semibold">{status}</span>}
         </span>
       </summary>
       <div className="space-y-3 border-t border-primary px-3 py-3 text-sm">
-        {storePickup && !order.deliveredAt && <p className="font-semibold">{status}</p>}
+        {!searchResult && storePickup && !order.deliveredAt && <p className="font-semibold">{status}</p>}
         <p className="break-words font-semibold">{method}{order.address && ` · ${order.address}`}</p>
         {order.phone && <p className="break-words">Telefon {/^[+\d() .-]+$/.test(order.phone)
           ? <a className="font-semibold text-purple-800 underline" href={`tel:${order.phone.replace(/[(). -]/g, '')}`}>{order.phone}</a>
@@ -340,6 +349,42 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
       {error && <p className="col-span-2 px-3 pb-3 text-sm font-semibold text-red-800" role="alert">{error}</p>}
     </div>
   )
+}
+
+function CancelledOrder({ order, admin }: { order: CozonacOrder; admin: boolean }) {
+  return <details className="rounded-xl border border-red-100 bg-red-50 p-3">
+    <summary className="cursor-pointer break-words">
+      <strong>#{order.number}C · Anulată</strong> · {order.clientName} · {shortDay(order.pickupDay)} · {order.locationName}
+      {order.protocol && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">Protocol</span>}
+      <span className="block"><CozonacItems items={order.items} /></span>
+    </summary>
+    <p className="break-words">{order.pickupTime} {order.notes}</p>
+    <CozonacPrint admin={admin} title={'Comandă anulată #' + order.number + 'C'} request={{ kind: 'order', id: order.id }} />
+  </details>
+}
+
+function OrderSearchResults({ q, protocol, data, refresh }: {
+  q: string; protocol: string; data: CozonacBootstrap; refresh: () => Promise<void>
+}) {
+  const search = useOrderSearch(data.admin, q, protocol)
+  async function refreshOrders() {
+    await Promise.all([refresh(), search.refresh()])
+  }
+  return <section id="cozonac-search-results" aria-label="Rezultate căutare" className="space-y-2" aria-busy={search.loading}>
+    {search.results?.orders.map(order => order.cancelledAt
+      ? <CancelledOrder key={order.id} order={order} admin={data.admin} />
+      : <OrderCard key={order.id} order={order} role={data.role} ownLocationId={data.ownLocationId}
+          refresh={refreshOrders} searchResult />)}
+    {search.loading && <p role="status" className="text-sm">Se caută comenzile…</p>}
+    {search.error ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-800">
+      {search.error}
+      <button type="button" className={secondaryButton} onClick={() => void search.refresh()}>Încearcă din nou</button>
+    </div> : search.results?.orders.length === 0 && <p role="status" className="py-2 text-sm">
+      Nu am găsit comenzi pentru căutarea și filtrul ales
+    </p>}
+    {search.results?.next && <button type="button" disabled={search.loading} className={secondaryButton}
+      onClick={() => void search.more()}>Arată mai multe comenzi</button>}
+  </section>
 }
 
 function HourDetails({ hour, role, ownLocationId, refresh }: {
@@ -414,6 +459,8 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const [to, setTo] = useState(() => shiftDay(from, scheduleDays - 1))
   const [staffView, setStaffView] = useState<'orders' | 'stock'>('orders')
   const [showFilters, setShowFilters] = useState(false)
+  const [query, setQuery] = useState('')
+  const [protocolFilter, setProtocolFilter] = useState('')
   const [orderPanel, setOrderPanel] = useState<'daily' | 'details' | null>(hash === '#cozonac-dispatch' ? null : 'daily')
   const showDaily = orderPanel === 'daily'
   const showOrderDetails = orderPanel === 'details'
@@ -426,6 +473,8 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const role = admin ? 'ADMIN' : data?.role
   const laboratory = role === 'LABORATORY'
   const store = role === 'STORE'
+  const showSearch = store || showOrderDetails
+  const searching = showSearch && Boolean(query.trim() || protocolFilter)
   const central = admin || laboratory
   const operator = laboratory || store
   const editId = operator ? params.get('edit') : null
@@ -508,6 +557,11 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   function saved(order: CozonacOrder) {
     setStatus(`Comanda #${order.number}C a fost ${editId ? 'actualizată' : 'salvată'}.`)
     setStaffView('orders')
+    if (editId && searching) {
+      void refresh()
+      formMode(false)
+      return
+    }
     if (!from || !to || order.pickupDay < from || order.pickupDay > to) {
       showPeriod(order.pickupDay)
     } else {
@@ -523,7 +577,6 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
     setFrom(start)
     setTo(shiftDay(start, length - 1))
   }
-  const shortDay = (day: string) => formatBucharestDate(day, { day: 'numeric', month: 'short', year: 'numeric' })
   const canShowTotals = central || !!data?.ownLocationId
   const remaining = days.reduce((sum, day) => sum + day.remaining, 0)
   const total = days.reduce((sum, day) => sum + day.total, 0)
@@ -606,25 +659,46 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           <section id="cozonac-orders-panel" hidden={operator && staffView !== 'orders'} className="card-neumorphic space-y-4 p-4 sm:p-6"
             aria-label={central ? 'Filtre și detalii cozonaci' : undefined} aria-labelledby={central ? undefined : 'cozonac-orders-title'}>
             <div className="cozonac-heading flex flex-wrap items-center justify-between gap-2 py-2">
-              {central && !invalidRange && <div>
+              {central && searching && <div>
+                <h2 className="text-xl font-bold">Rezultate căutare</h2>
+                <p className="text-sm text-secondary/80">Toate perioadele și locațiile accesibile</p>
+              </div>}
+              {central && !searching && !invalidRange && <div>
                 <h2 className="text-xl font-bold">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</h2>
                 {!showDaily && <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat în laborator</p>}
                 <p className="text-xs font-semibold text-secondary/80">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</p>
               </div>}
               {store && <div>
                 <h2 id="cozonac-orders-title" className="text-xl font-bold">Programul comenzilor</h2>
-                {data.ownLocationId && <p className="text-sm text-secondary/80">Totaluri pentru {data.locations.find(location => location.id === data.ownLocationId)?.name ?? 'cofetăria ta'}.</p>}
+                {searching ? <p className="text-sm text-secondary/80">Toate comenzile accesibile, inclusiv din istoric</p>
+                  : data.ownLocationId && <p className="text-sm text-secondary/80">Totaluri pentru {data.locations.find(location => location.id === data.ownLocationId)?.name ?? 'cofetăria ta'}.</p>}
               </div>}
               <div className="grid min-w-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 {central && <button type="button" className="cozonac-toggle" aria-expanded={showDaily} aria-controls="cozonac-daily"
                   onClick={() => setOrderPanel(showDaily ? null : 'daily')}>Situație pe zile</button>}
-                {central && <button type="button" className="cozonac-toggle" aria-expanded={showOrderDetails} aria-controls="cozonac-schedule-details"
+                {central && <button type="button" className="cozonac-toggle" aria-expanded={showOrderDetails}
+                  aria-controls={searching ? 'cozonac-search-results' : 'cozonac-schedule-details'}
                   onClick={() => setOrderPanel(showOrderDetails ? null : 'details')}>Detalii comenzi</button>}
               </div>
             </div>
             {central && <section id="cozonac-daily" aria-label="Situație pe zile" hidden={!showDaily}>
               <CozonacOverview admin={admin} kind="daily" today={today} active={showDaily && staffView === 'orders'} />
             </section>}
+            {showSearch && <div role="search" aria-label="Căutare comenzi de cozonaci" className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
+              <label className="min-w-0 text-sm font-semibold">Caută după număr sau nume client
+                <input type="search" enterKeyHint="search" autoComplete="off" maxLength={300} className={filterField}
+                  onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur() }}
+                  placeholder="Ex. #42C sau Ionescu" value={query} onChange={event => setQuery(event.target.value)} />
+              </label>
+              <div role="group" aria-label="Filtru Protocol" className="grid grid-cols-[auto_1fr_1fr] gap-1 rounded-xl bg-primary p-1">
+                {protocolFilters.map(({ value, label }) => <button type="button" key={value} aria-pressed={protocolFilter === value}
+                  className={`min-h-11 rounded-lg px-2 text-sm font-bold md:px-4 ${protocolFilter === value ? 'bg-purple-800 text-white' : 'text-secondary hover:bg-white'}`}
+                  onClick={() => setProtocolFilter(value)}>{label}</button>)}
+              </div>
+            </div>}
+            {searching && <OrderSearchResults key={JSON.stringify([query.trim(), protocolFilter])}
+              q={query.trim()} protocol={protocolFilter} data={data} refresh={refresh} />}
+            <div hidden={searching} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-secondary/10 pt-3">
               {central && <h3 className="font-bold">Lista comenzilor</h3>}
               <button type="button" className={secondaryButton} aria-expanded={showFilters} aria-controls="cozonac-schedule-filters"
@@ -672,12 +746,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
             )}
             {!invalidRange && data.cancelledOrders?.filter(order => (!locationId || order.locationId === locationId)
               && order.pickupDay >= from && order.pickupDay <= to).map(order => (
-              <details key={order.id} className="rounded-xl border border-red-100 bg-red-50 p-3">
-                <summary className="cursor-pointer"><strong>#{order.number}C · Anulată</strong> · {order.clientName} · {shortDay(order.pickupDay)}
-                  <span className="block"><CozonacItems items={order.items} /></span></summary>
-                <p>{order.locationName} · {order.pickupTime} · {order.notes}</p>
-                <CozonacPrint admin={admin} title={'Comandă anulată #' + order.number + 'C'} request={{ kind: 'order', id: order.id }} />
-              </details>
+              <CancelledOrder key={order.id} order={order} admin={admin} />
             ))}
             {!invalidRange && days.length === 0 && <p className="py-2 text-sm">Nu sunt comenzi active de cozonaci în perioada selectată.</p>}
             {days.map(({ day, remaining, total, locations }) => (
@@ -718,6 +787,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
                 </div>
               </details>
             ))}
+            </div>
             </div>
           </section>
         </>

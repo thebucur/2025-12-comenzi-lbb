@@ -162,6 +162,57 @@ test('daily selection, general total and production have independent periods and
   assert.deepEqual(prints().at(-1).body, { kind: 'order', id: '2' })
 })
 
+test('mobile order search opens historical rows and preserves the selected day, location and hour', async t => {
+  const historical = {
+    id: 'old', number: 42, clientName: 'Ana Ionescu', locationName: 'LABORATOR', locationId: 'lab',
+    pickupDay: '2021-12-19', pickupTime: '11:30', method: 'pickup', protocol: true, deliveredAt: '2021-12-19',
+    notes: 'Ambalaj cadou', items: [{ key: 'nc', name: 'NC', quantity: 2 }],
+  }
+  const { page, requests } = await dashboard(t, 'LABORATORY', '', {
+    context: { viewport: { width: 360, height: 640 }, isMobile: true, hasTouch: true },
+    respond: ({ path, params }) => {
+      if (!path.endsWith('/search')) return
+      const { q, protocol } = Object.fromEntries(params)
+      const orders = q === '#42C' || ((!q || q === 'Ionescu') && protocol === 'true') ? [historical] : []
+      return { orders, next: null }
+    },
+  })
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('Detalii comenzi').click()
+  await button('Doar azi').click()
+  await button('Filtre').click()
+  const site = page.locator('#cozonac-schedule-filters select')
+  await site.selectOption('shop')
+  const schedule = page.locator('#cozonac-schedule-details')
+  await schedule.locator('summary').first().click()
+  await schedule.locator('summary').filter({ hasText: 'NORD' }).click()
+  await schedule.getByText('10:00–11:00').click()
+  const field = page.getByRole('searchbox', { name: 'Caută după număr sau nume client' })
+  const results = page.getByRole('region', { name: 'Rezultate căutare' })
+  await field.fill('#42C')
+  const row = results.locator('summary').filter({ hasText: '#42C' })
+  await row.waitFor()
+  assert.match(await row.innerText(), /Ana Ionescu[\s\S]*2021[\s\S]*Protocol[\s\S]*LABORATOR[\s\S]*Predată/)
+  assert.equal(await schedule.isVisible(), false)
+  await field.fill('Ionescu')
+  await button('Doar protocol').click()
+  await row.click()
+  await results.getByText('Ambalaj cadou').waitFor()
+  assert.match(await results.innerText(), /2 ×\s*NC/)
+  await button('Elimină marcajul Protocol').waitFor()
+  const last = requests.filter(req => req.path.endsWith('/search')).at(-1)
+  assert.deepEqual(Object.fromEntries(last.params), { q: 'Ionescu', protocol: 'true' })
+  assert.equal(last.token, 'Bearer normal-token')
+  await field.fill('')
+  await row.waitFor()
+  await button('Fără protocol').click()
+  await results.getByText('Nu am găsit comenzi pentru căutarea și filtrul ales').waitFor()
+  await button('Toate').click()
+  await schedule.getByText('Client 2', { exact: true }).waitFor()
+  assert.equal(await site.inputValue(), 'shop')
+  assert.equal(await button('Doar azi').getAttribute('aria-pressed'), 'true')
+})
+
 test('free shipment above the days warns for each deficit and can be confirmed', async t => {
   const ncsr = { key: 'ncsr', name: 'NCSR', size: 'large' }
   const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
