@@ -40,7 +40,7 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const staffNames = Array.isArray(account.staffNames) ? account.staffNames.filter(name => typeof name === 'string') : []
   const dateScope = { pickupDay: { gte: period.from, lte: period.to } }
   const history = dispatchHistory && globalView && !admin
-  const dispatchScope = { cancelledAt: null, NOT: { method: 'pickup', locationId: COZONAC_LAB.id, deliveredAt: { not: null } } }
+  const dispatchScope = { cancelledAt: null }
   let nextDay: string | null = null
   if (history) {
     // Extend the window by 15 whole dispatch days, skipping gaps between seasons.

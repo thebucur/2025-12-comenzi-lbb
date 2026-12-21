@@ -28,7 +28,7 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
     cozonacOrder: {
       groupBy: async (query: any) => {
         assert.equal(query.take, 16)
-        assert.equal(query.where.pickupDay.lte, '2026-12-19')
+        assert.deepEqual(query.where, { pickupDay: { lte: '2026-12-19' }, cancelledAt: null })
         return Array.from({ length: 16 }, (_, i) => ({ pickupDay: '2026-11-' + (30 - i) }))
       },
       aggregate: async () => ({ _count: 1, _max: { updatedAt: new Date(version) } }),
@@ -119,7 +119,7 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   const historyUrl = '/bootstrap?from=2026-12-19&to=2026-12-19&dispatchHistory=true'
   const history = await get(historyUrl)
   assert.equal(history.body.nextDay, '2026-11-15')
-  assert.deepEqual(reads.at(-1).where.pickupDay, { gte: '2026-11-16', lte: '2026-12-19' })
+  assert.deepEqual(reads.at(-1).where, { pickupDay: { gte: '2026-11-16', lte: '2026-12-19' }, cancelledAt: null })
   assert.equal((await get(historyUrl, 'shop')).body.nextDay, undefined)
   assert.equal(reads.at(-1).where.pickupDay.gte, '2026-12-19')
 

@@ -4,11 +4,11 @@ import axios from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
 import type { CozonacAdminPanelProps, CozonacItem, CozonacOrder } from './types'
 import {
-  deliveryDraft, dispatchSchedule, isLabPickup, MAX_DISPATCH_ORDERS, productionPlan, requestId as createRequestId,
+  canPrepare, deliveryDraft, dispatchSchedule, isLabPickup, MAX_DISPATCH_ORDERS, productionPlan, requestId as createRequestId,
   shiftDay, stockItems, sumItems, type Group,
 } from './schedule'
 import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
-import { openPdf, useCozonacBootstrap } from './cozonacApi'
+import { deliverOrder, openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacPrint from './CozonacPrint'
 import { CancelOrderButton, FreeHistory } from './CozonacCorrections'
@@ -27,16 +27,21 @@ const pill = 'inline-flex shrink-0 rounded-full px-2.5 py-1 text-xs font-bold'
 const shippingStages = [
   { key: 'todo', label: 'De pregătit', color: 'bg-slate-100 text-slate-800' },
   { key: 'ready', label: 'Pregătit', color: 'bg-orange-100 text-orange-900' },
+  { key: 'pending', label: 'De trimis', color: 'bg-amber-100 text-amber-950' },
   { key: 'sent', label: 'Trimis', color: 'bg-emerald-100 text-emerald-900' },
   { key: 'printed', label: 'Trimis și printat', color: 'bg-emerald-100 text-emerald-950' },
 ] as const
-const stageKey = (order: CozonacOrder) => order.sentAt
-  ? (order.printedAt ? 'printed' : 'sent')
-  : order.preparedAt ? 'ready' : 'todo'
+function stageKey(order: CozonacOrder) {
+  if (order.sentAt) return order.printedAt ? 'printed' : 'sent'
+  if (order.deliveredAt) return isLabPickup(order) ? null : 'pending'
+  return order.preparedAt ? 'ready' : 'todo'
+}
 const canAddToDelivery = (order: CozonacOrder) => Boolean(order.sentAt && order.sentFrom === 'lab' && order.dispatchId)
 
 export function ShippingStatus({ order }: { order: CozonacOrder }) {
-  const stage = shippingStages.find(item => item.key === stageKey(order))!
+  const key = stageKey(order)
+  const stage = shippingStages.find(item => item.key === key)
+  if (!stage) return null
   return <span className={`${pill} ${stage.color}`}>{stage.label}</span>
 }
 
@@ -103,7 +108,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
   const preparedOrders = active?.orders.filter(order => !order.sentAt && order.preparedAt) ?? []
   const preparedTotals = sumItems(preparedOrders.flatMap(order => order.items))
   const localAvailability = new Map(data.balances.filter(stock => stock.locationId === active?.locationId).map(stock => [stock.key, stock.quantity]))
-  const preparedAlreadyDelivered = preparedOrders.some(order => order.deliveredAt)
+  const preparedAlreadyDelivered = active?.locationId !== 'lab' && preparedOrders.some(order => order.deliveredAt)
   const canAllocate = Boolean(active && active.locationId !== 'lab' && preparedOrders.length && !preparedAlreadyDelivered && preparedTotals.every(item => (localAvailability.get(item.key) ?? 0) >= item.quantity))
   const deliveryGroups = deliveryDraft(deliverySelection, data.freeShipments)
   const freeLotsForDelivery = [...deliveryGroups.values()].reduce((count, group) => count + group.freeShipmentIds.length, 0)
@@ -254,7 +259,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
     const expanded = groupId === group.id
     const pending = group.orders.filter(order => !order.sentAt)
     const deliverySelected = group.orders.filter(order => deliverySelection[order.id]).length
-    const preparationOrders = pending.length ? pending : group.orders
+    const preparationOrders = pending.length ? pending.filter(canPrepare) : group.orders
     const allPrepared = preparationOrders.every(order => order.preparedAt)
     const somePrepared = preparationOrders.some(order => order.preparedAt)
     const allShipped = pending.length === 0
@@ -271,15 +276,15 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
           <CozonacItems items={contents} />
         </button>
         <div className="flex flex-wrap items-center gap-x-4">
-          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+          {preparationOrders.length > 0 && <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input type="checkbox" className="size-4 accent-purple-700" checked={allPrepared} disabled={busy || allShipped}
               ref={node => { if (node) node.indeterminate = somePrepared && !allPrepared }}
               onChange={() => {
-                const ids = pending.filter(order => Boolean(order.preparedAt) === allPrepared).map(order => order.id)
+                const ids = preparationOrders.filter(order => Boolean(order.preparedAt) === allPrepared).map(order => order.id)
                 void action(() => setPrepared(ids, !allPrepared), undefined, group.id)
               }} />
             Pregătit
-          </label>
+          </label>}
           {!direct && <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input type="checkbox" className="size-4 accent-purple-700" checked={allShipped} disabled={busy}
               ref={node => { if (node) node.indeterminate = partlyShipped }}
@@ -304,16 +309,21 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
               <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
               <CozonacItems items={order.items} />
               <ShippingStatus order={order} />
+              {order.deliveredAt
+                ? <span role="status" className={`${pill} bg-emerald-100 text-emerald-900`}>Predată</span>
+                : <button type="button" className={primary} disabled={busy}
+                    onClick={() => void action(() => deliverOrder(order.id, refresh), undefined, group.id)}>
+                    Marchează ca predată
+                  </button>}
               <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
               {!admin && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
               {!admin && order.sentAt && <button type="button" className={button} disabled={busy}
                 onClick={() => void action(() => setShipped({ ...group, orders: [order] }, false), undefined, group.id)}>Retrage trimiterea #{order.number}C</button>}
-              {order.deliveredAt && !order.sentAt && <span className={`${pill} bg-amber-100 text-amber-950`}>Predată · de trimis</span>}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
               {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
                 to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>}
             </div>
-            {!order.sentAt && <label className="flex min-h-11 items-center gap-2 text-secondary/80">
+            {canPrepare(order) && <label className="flex min-h-11 items-center gap-2 text-secondary/80">
               <input type="checkbox" className="size-4 accent-purple-700" disabled={busy} checked={Boolean(order.preparedAt)}
                 onChange={event => {
                   const prepared = event.target.checked
@@ -331,7 +341,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
               </label>
             )}
           </div>)}
-          {direct && <p className="text-sm text-secondary">Confirmă predarea în „Detalii comenzi”. Stocul laboratorului se actualizează la predare.</p>}
+          {direct && <p className="text-sm text-secondary">Stocul laboratorului se actualizează la predare.</p>}
           {preparedAlreadyDelivered && <p className="text-sm text-secondary">Cozonacii comenzilor deja predate intră la liber după expediere.</p>}
           {group.locationId !== 'lab' && preparedOrders.length > 0 && <details className="rounded-xl bg-primary/60 p-3">
             <summary className="cursor-pointer text-sm font-semibold">Adaugă cozonaci la liber în lot</summary>
@@ -505,7 +515,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                         <strong className="tabular-nums">{hour.label}</strong>
                         <span className="max-w-full break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{quantity} {quantity === 1 ? 'cozonac' : 'cozonaci'} · toate locațiile</span>
                         {shippingStages.filter(stage => statuses.has(stage.key)).map(stage => <span key={stage.key} className={`${pill} ${stage.color}`}>{stage.label}</span>)}
-                        {hour.orders.some(order => order.deliveredAt && !order.sentAt) && <span className={`${pill} bg-amber-100 text-amber-950`}>Predate · de trimis</span>}
+                        {hour.orders.some(order => order.deliveredAt) && <span className={`${pill} bg-emerald-100 text-emerald-900`}>Predate</span>}
                         {!expanded && <span className="min-w-0 basis-full break-words pl-5 text-sm font-semibold">
                           {[...new Set(hour.locations.map(group => group.locationName))].join(' · ')}
                         </span>}

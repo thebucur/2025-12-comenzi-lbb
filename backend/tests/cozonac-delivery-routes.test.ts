@@ -124,7 +124,10 @@ test('batch handover authorizes and validates every order before updating the se
 
   assert.equal((await request({ ids: ['noTime', 'noTimeAgain'] })).status, 200)
   assert.equal((await request({ ids: ['courier'] })).status, 404)
-  assert.equal((await request({ ids: ['unsentCourier'] }, 'laboratory')).status, 409)
+  const courier = await request({ id: 'unsentCourier' }, 'laboratory', '/deliver')
+  assert.equal(courier.status, 200)
+  assert.ok(courier.json().deliveredAt)
+  assert.equal(courier.json().sentAt, null)
   assert.equal((await request({ ids: ['courier'] }, 'laboratory')).status, 200)
   assert.equal((await request({ id: 'direct' }, 'shop', '/deliver')).status, 404)
   assert.equal((await request({ id: 'direct' }, 'laboratory', '/deliver')).status, 409)

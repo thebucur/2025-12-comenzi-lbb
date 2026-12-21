@@ -8,7 +8,7 @@ import { CancelOrderButton, ConfirmCorrection, FreeHistory, StockAlerts } from '
 import CozonacPrint from './CozonacPrint'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
-import { cozonacError, useCozonacBootstrap, useStockRequest } from './cozonacApi'
+import { cozonacError, deliverOrder, useCozonacBootstrap, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
 import { groupCozonacSchedule, isLabPickup, shiftDay, type CozonacScheduleHour } from './schedule'
 import type { CozonacBootstrap, CozonacCake, CozonacOrder, CozonacRole } from './types'
@@ -232,8 +232,8 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
   const direct = isLabPickup(order)
   const storePickup = !central && isStorePickup(order, ownLocationId)
   const elsewhere = !central && order.method === 'pickup' && !storePickup
-  const canDeliver = !order.deliveredAt && (storePickup || laboratory && (order.method === 'pickup' || !!order.sentAt))
-  const status = order.deliveredAt ? (order.method === 'delivery' ? 'Livrată' : central && !direct && !order.sentAt ? 'Predată · de trimis' : 'Predată')
+  const canDeliver = !order.deliveredAt && (storePickup || laboratory)
+  const status = order.deliveredAt ? (order.method === 'delivery' ? 'Livrată' : 'Predată')
     : order.sentAt ? (storePickup ? 'De predat' : 'Trimisă')
       : storePickup ? 'Din stocul la liber' : order.preparedAt ? 'Pregătită' : 'În așteptare'
   const method = order.method === 'delivery' ? 'Livrare la adresă' : direct ? 'Ridicare din laborator' : 'Ridicare din cofetărie'
@@ -244,11 +244,10 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
     setError('')
     setWorking(true)
     try {
-      await api.post('/cozonaci/deliver', { id: order.id }, orderEditAuthorization())
+      await deliverOrder(order.id, refresh)
     } catch (reason) {
       setError(cozonacError(reason, 'Nu am putut confirma predarea. Încearcă din nou.'))
     } finally {
-      await refresh()
       setWorking(false)
     }
   }
@@ -281,7 +280,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
           {(central || order.method === 'delivery') && <span>{order.method === 'delivery' ? 'Livrare' : 'Ridicare'}</span>}
           {(central || elsewhere) && <span className={elsewhere ? 'min-w-0 break-words text-xs font-bold text-amber-900' : 'min-w-0 break-words'}>{elsewhere ? `Altă locație · ${order.locationName}` : order.locationName}</span>}
           {central ? <>
-            {(!direct || !order.deliveredAt) && <ShippingStatus order={order} />}
+            <ShippingStatus order={order} />
             {order.deliveredAt && <span className="text-xs font-semibold">{status}</span>}
           </> : !storePickup && <span className="text-xs font-semibold">{status}</span>}
         </span>

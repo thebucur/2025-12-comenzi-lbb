@@ -50,6 +50,8 @@ export const cozonacOrderHour = (time: string) => time.slice(0, 2)
 
 export const isLabPickup = (order: CozonacOrder) => order.locationId === 'lab' && order.method === 'pickup'
 
+export const canPrepare = (order: CozonacOrder) => !order.sentAt && !(order.locationId === 'lab' && order.deliveredAt)
+
 // An early store handover still needs replenishment. Lab pickups consume the central stock directly.
 const needsStock = (order: CozonacOrder) => isLabPickup(order) ? !order.deliveredAt : !order.sentAt
 
@@ -172,7 +174,7 @@ type LocationSchedule = {
 
 export function dispatchSchedule(orders: CozonacOrder[], locationId: string, today: string) {
   const groups = new Map<string, Group>()
-  const days = groupOrders(orders.filter(order => !isLabPickup(order) || !order.deliveredAt), order => order.pickupDay)
+  const days = groupOrders(orders, order => order.pickupDay)
   const hoursByDay = [...days].sort(([a], [b]) => compareDays(a, b, today)).map(([day, rows]) => {
     const schedulesByLocation = new Map<string, LocationSchedule>()
     const visible = groupHours(rows, false).flatMap(hour => {

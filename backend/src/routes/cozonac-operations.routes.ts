@@ -298,9 +298,7 @@ async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor:
   }
   const pending = orders.filter(order => !order.deliveredAt)
   if (!pending.length) return orders
-  if (first.method !== 'pickup' && pending.some(order => !order.sentAt)) {
-    throw new CozonacOperationError(409, 'Comenzile pentru curier trebuie trimise înainte de confirmarea livrării.')
-  }
+  // Courier stock is debited by dispatch, regardless of when handover is confirmed.
   if (first.method === 'pickup') {
     const fromFreeStock = pending.filter(order => !order.sentAt).flatMap(order => parseCozonacItems(order.items))
     await updateBalances(tx, first.locationId, fromFreeStock, 'handover', actor)

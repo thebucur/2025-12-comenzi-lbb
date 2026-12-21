@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  deliveryDraft, dispatchSchedule, groupCozonacSchedule, productionPlan, shiftDay, stockItems, stockRequest,
+  canPrepare, deliveryDraft, dispatchSchedule, groupCozonacSchedule, productionPlan, shiftDay, stockItems, stockRequest,
 } from '../src/components/cozonaci/schedule.ts'
 import type { CozonacOrder } from '../src/components/cozonaci/types.ts'
 
@@ -74,12 +74,14 @@ test('direct pickups get their own preparation batch, separate from couriers at 
     order(3, '10:00', { ...lab, method: 'delivery' }),
   ], 'lab', '2026-12-08')
   const [hour] = plan.hoursByDay[0].hours
-  assert.deepEqual(hour.locations.map(group => group.orders.map(row => row.number)), [[2], [3]])
+  assert.deepEqual(hour.locations.map(group => group.orders.map(row => row.number)), [[1, 2], [3]])
+  assert.deepEqual(hour.locations[0].orders.filter(canPrepare).map(row => row.number), [2])
+  assert.equal(plan.hoursByDay[0].remaining, 4)
   assert.equal(plan.groups.size, 2)
   assert.equal(plan.hoursByDay[0].sites.length, 1)
   const site = plan.hoursByDay[0].sites[0]
   assert.deepEqual(site?.pending.map(row => row.number), [3])
-  assert.deepEqual(site.shifts.map(({ group }) => group.orders.map(row => row.number)), [[2], [3]])
+  assert.deepEqual(site.shifts.map(({ group }) => group.orders.map(row => row.number)), [[1, 2], [3]])
 })
 
 test('a stock retry reuses the pending operation and only the next confirmed sale receives a fresh ID', () => {

@@ -119,17 +119,31 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   assert.equal(courier.status, 201)
   const courierOrder = await courier.json()
   assert.equal(courierOrder.locationId, handedOver.locationId)
-  assert.equal((await call('/deliver', lab, { id: courierOrder.id })).status, 409)
+  const earlyDelivery = await call('/deliver', lab, { id: courierOrder.id })
+  assert.equal(earlyDelivery.status, 200)
+  const deliveredCourier = await earlyDelivery.json()
+  assert.ok(deliveredCourier.deliveredAt)
+  assert.equal(deliveredCourier.sentAt, null)
+  assert.equal((await balance()).quantity, 3)
   assert.equal((await call('/dispatch', lab, { ...dispatchRequest, ids: [courierOrder.id] })).status, 200)
-  assert.equal((await call('/deliver', lab, { id: courierOrder.id })).status, 200)
+  const shipped = await prisma.cozonacOrder.findUniqueOrThrow({ where: { id: courierOrder.id } })
+  assert.ok(shipped.sentAt)
+  assert.equal(shipped.deliveredAt?.toISOString(), deliveredCourier.deliveredAt)
   assert.equal((await balance()).quantity, 2)
 
   const saved = await Promise.all([call('/orders', store, order), call('/orders', store, order)])
   assert.deepEqual(saved.map(res => res.status).sort(), [200, 201])
-  assert.deepEqual(await saved[0].json(), await saved[1].json())
+  const shopOrder = await saved[0].json()
+  assert.deepEqual(shopOrder, await saved[1].json())
   const changed = await call('/orders', store, { ...order, items: [{ key: 'fistic', quantity: 4 }] })
   assert.equal(changed.status, 409)
   assert.equal((await changed.json()).savedOrder.items[0].quantity, 1)
+  const shopHandover = await call('/deliver', lab, { id: shopOrder.id })
+  assert.equal(shopHandover.status, 200)
+  const deliveredShopOrder = await shopHandover.json()
+  assert.ok(deliveredShopOrder.deliveredAt)
+  assert.equal(deliveredShopOrder.sentAt, null)
+  assert.equal((await prisma.cozonacBalance.findFirstOrThrow({ where: { locationId, key: 'fistic' } })).quantity, -1)
   for (let batch = 0; batch < 10; batch++) {
     const orders = Array.from({ length: 100 }, () => ({ ...order, requestId: randomUUID() }))
     assert.equal((await call('/orders/bulk', lab, { orders })).status, 201)
@@ -156,6 +170,11 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   assert.equal(first.status, 200)
   const text = await first.text()
   const data = JSON.parse(text)
+  for (const delivered of [handedOver, deliveredShopOrder]) {
+    const row = data.orders.find((order: { id: string }) => order.id === delivered.id)
+    assert.equal(row.deliveredAt, delivered.deliveredAt)
+    assert.equal(row.sentAt, null)
+  }
   const ids = data.orders.filter((row: { locationId: string }) => row.locationId === locationId).map((row: { id: string }) => row.id)
   assert.equal(ids.length, 1001)
   const lots = (body: typeof data) => body.freeShipments.filter((lot: { locationId: string }) => lot.locationId === locationId)
@@ -211,13 +230,16 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   const daily = await (await call(dailyPath, lab)).json()
   const quantities = (report: any) => report.groups.flatMap((group: any) => group.rows)
     .find((row: any) => row.key === product.key).values
-  assert.deepEqual(quantities(daily), [2, 1])
+  assert.deepEqual(daily.columns, ['Comandate'])
+  assert.deepEqual(quantities(daily), [2])
   const plan = await (await call('/overview?kind=production' + range, admin)).json()
-  assert.deepEqual(quantities(plan), [0, -1, 1, 0])
+  assert.deepEqual(plan.columns, ['De produs'])
+  // Both orders are covered. Only the one-unit laboratory deficit remains.
+  assert.deepEqual(quantities(plan), [1])
   const live = call(dailyPath + '&cursor=' + daily.cursor + '&version=' + daily.version, lab)
   const extra = { ...order, requestId: randomUUID(), items: [{ ...product, quantity: 5 }] }
   assert.equal((await call('/orders', store, extra)).status, 201)
-  assert.deepEqual(quantities(await (await live).json()), [7, 1])
+  assert.deepEqual(quantities(await (await live).json()), [7])
 
   const pastOrders = Array.from({ length: 16 }, (_, i) => ({
     ...order, requestId: randomUUID(), pickupDay: '2099-10-' + (10 + i),

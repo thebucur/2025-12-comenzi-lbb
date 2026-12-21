@@ -8,6 +8,14 @@ export function cozonacError(error: unknown, fallback: string) {
   return isAxiosError(error) && typeof error.response?.data?.error === 'string' ? error.response.data.error : fallback
 }
 
+export async function deliverOrder(id: string, refresh: () => Promise<void>) {
+  try {
+    await api.post('/cozonaci/deliver', { id }, orderEditAuthorization())
+  } finally {
+    await refresh()
+  }
+}
+
 export function useCozonacBootstrap(admin: boolean, from: string, to: string, dispatchHistory = false) {
   const [data, setData] = useState<CozonacBootstrap | null>(null)
   const [error, setError] = useState('')
