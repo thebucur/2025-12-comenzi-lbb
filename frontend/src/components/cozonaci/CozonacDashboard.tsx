@@ -4,11 +4,11 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
 import CozonacOrderForm, { CozonacOrderEditor } from './CozonacOrderForm'
-import { CancelOrderButton, ConfirmCorrection, FreeHistory, StockAlerts } from './CozonacCorrections'
+import { CancelOrderButton, ConfirmCorrection, FreeHistory, HandoverButton, StockAlerts } from './CozonacCorrections'
 import CozonacPrint from './CozonacPrint'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
-import { cozonacError, deliverOrder, useCozonacBootstrap, useOrderSearch, useStockRequest } from './cozonacApi'
+import { changeHandover, cozonacError, useCozonacBootstrap, useOrderSearch, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
 import { groupCozonacSchedule, isLabPickup, shiftDay, type CozonacScheduleHour } from './schedule'
 import type { CozonacBootstrap, CozonacCake, CozonacOrder, CozonacRole } from './types'
@@ -239,21 +239,20 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
   const direct = isLabPickup(order)
   const storePickup = !central && isStorePickup(order, ownLocationId)
   const elsewhere = !central && order.method === 'pickup' && !storePickup
-  const canDeliver = !order.deliveredAt && (storePickup || laboratory)
-  const status = order.deliveredAt ? (order.method === 'delivery' ? 'Livrată' : 'Predată')
+  const status = order.deliveredAt ? 'Predată'
     : order.sentAt ? (storePickup ? 'De predat' : 'Trimisă')
       : storePickup ? 'Din stocul la liber' : order.preparedAt ? 'Pregătită' : 'În așteptare'
   const method = order.method === 'delivery' ? 'Livrare la adresă' : direct ? 'Ridicare din laborator' : 'Ridicare din cofetărie'
   const identityId = `cozonac-${searchResult ? 'result' : 'order'}-${order.id}`
 
-  async function deliver() {
-    if (!canDeliver || working || handingOffHour) return
+  async function toggleHandover() {
+    if (!(storePickup || laboratory) || working || handingOffHour) return
     setError('')
     setWorking(true)
     try {
-      await deliverOrder(order.id, refresh)
+      await changeHandover(order, refresh)
     } catch (reason) {
-      setError(cozonacError(reason, 'Nu am putut confirma predarea. Încearcă din nou.'))
+      setError(cozonacError(reason, 'Nu am putut actualiza predarea. Încearcă din nou.'))
     } finally {
       setWorking(false)
     }
@@ -291,7 +290,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
           {central ? <>
             <ShippingStatus order={order} />
             {order.deliveredAt && <span className="text-xs font-semibold">{status}</span>}
-          </> : (!storePickup || (searchResult && !order.deliveredAt)) && <span className="text-xs font-semibold">{status}</span>}
+          </> : (!storePickup || searchResult || order.deliveredAt) && <span className="text-xs font-semibold">{status}</span>}
         </span>
       </summary>
       <div className="space-y-3 border-t border-primary px-3 py-3 text-sm">
@@ -315,11 +314,8 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
             <button type="button" aria-pressed={!!order.protocol} disabled={savingProtocol} className={secondaryButton} onClick={() => void changeProtocol(!order.protocol)}>
               {savingProtocol ? 'Se actualizează…' : order.protocol ? 'Elimină marcajul Protocol' : 'Marchează ca Protocol'}
             </button>
-            {canDeliver && (
-              <button type="button" className={primaryButton} disabled={working || handingOffHour} onClick={() => void deliver()}>
-                {working ? 'Se confirmă…' : order.method === 'delivery' ? 'Marchează ca livrată' : 'Marchează ca predată'}
-              </button>
-            )}
+            <HandoverButton order={order} disabled={working || handingOffHour} describedBy={identityId}
+              onClick={() => void toggleHandover()} />
           </div>
         )}
         {laboratory && error && <p className="font-semibold text-red-800" role="alert">{error}</p>}
@@ -333,17 +329,9 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
     <div className={`grid grid-cols-[minmax(0,1fr)_auto] items-start rounded-xl border ${elsewhere ? 'border-amber-400 bg-amber-50' : 'border-primary bg-white'}`}>
       {details}
       {storePickup && (
-        <div className="pr-2 pt-1.5">
-          {order.deliveredAt ? (
-            <span className="inline-flex min-h-11 items-center gap-1 rounded-xl bg-green-50 px-2.5 text-xs font-bold text-green-900">
-              <span aria-hidden="true">✓</span> Predată
-            </span>
-          ) : canDeliver && (
-            <button type="button" className="btn-active min-h-11 rounded-xl px-3 py-2 text-sm font-bold disabled:opacity-50" aria-describedby={identityId}
-              disabled={working || handingOffHour} onClick={() => void deliver()}>
-              {working ? 'Se predă…' : 'Predă'}
-            </button>
-          )}
+        <div className="max-w-28 pr-2 py-1.5 sm:max-w-none">
+          <HandoverButton order={order} disabled={working || handingOffHour} describedBy={identityId}
+            onClick={() => void toggleHandover()} />
         </div>
       )}
       {error && <p className="col-span-2 px-3 pb-3 text-sm font-semibold text-red-800" role="alert">{error}</p>}
@@ -363,18 +351,14 @@ function CancelledOrder({ order, admin }: { order: CozonacOrder; admin: boolean 
   </details>
 }
 
-function OrderSearchResults({ q, protocol, data, refresh }: {
-  q: string; protocol: string; data: CozonacBootstrap; refresh: () => Promise<void>
+function OrderSearchResults({ search, data, refresh }: {
+  search: ReturnType<typeof useOrderSearch>; data: CozonacBootstrap; refresh: () => Promise<void>
 }) {
-  const search = useOrderSearch(data.admin, q, protocol)
-  async function refreshOrders() {
-    await Promise.all([refresh(), search.refresh()])
-  }
   return <section id="cozonac-search-results" aria-label="Rezultate căutare" className="space-y-2" aria-busy={search.loading}>
     {search.results?.orders.map(order => order.cancelledAt
       ? <CancelledOrder key={order.id} order={order} admin={data.admin} />
       : <OrderCard key={order.id} order={order} role={data.role} ownLocationId={data.ownLocationId}
-          refresh={refreshOrders} searchResult />)}
+          refresh={refresh} searchResult />)}
     {search.loading && <p role="status" className="text-sm">Se caută comenzile…</p>}
     {search.error ? <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-800">
       {search.error}
@@ -431,7 +415,7 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
     </summary>
     {opened && <div className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
       {hour.assortments.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-secondary/80">
-        <strong className="mr-1">{role === 'STORE' ? 'Trimise' : 'Trimise sau predate în laborator'} / total</strong>
+        <strong className="mr-1">Trimise sau predate / total</strong>
         {hour.assortments.map(assortment => <span key={assortment.key}
           className="max-w-full break-words rounded-full bg-purple-50 px-2 py-1 font-semibold">
           <strong>{assortment.name}</strong> {assortment.total - assortment.remaining}/{assortment.total}
@@ -475,6 +459,10 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const store = role === 'STORE'
   const showSearch = store || showOrderDetails
   const searching = showSearch && Boolean(query.trim() || protocolFilter)
+  const search = useOrderSearch(admin, searching ? query.trim() : '', searching ? protocolFilter : '')
+  async function refreshOrders() {
+    await Promise.all([refresh(), searching && search.refresh()])
+  }
   const central = admin || laboratory
   const operator = laboratory || store
   const editId = operator ? params.get('edit') : null
@@ -665,7 +653,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
               </div>}
               {central && !searching && !invalidRange && <div>
                 <h2 className="text-xl font-bold">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</h2>
-                {!showDaily && <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat în laborator</p>}
+                {!showDaily && <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat</p>}
                 <p className="text-xs font-semibold text-secondary/80">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</p>
               </div>}
               {store && <div>
@@ -697,7 +685,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
               </div>
             </div>}
             {searching && <OrderSearchResults key={JSON.stringify([query.trim(), protocolFilter])}
-              q={query.trim()} protocol={protocolFilter} data={data} refresh={refresh} />}
+              search={search} data={data} refresh={refreshOrders} />}
             <div hidden={searching} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-secondary/10 pt-3">
               {central && <h3 className="font-bold">Lista comenzilor</h3>}
@@ -792,7 +780,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </section>
         </>
       )}
-      {central && data && <div hidden={formOpen || quickProtocol || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refresh} today={today} from={from} to={to} locationId={locationId} /></div>}
+      {central && data && <div hidden={formOpen || quickProtocol || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refreshOrders} today={today} from={from} to={to} locationId={locationId} /></div>}
     </Surface>
   )
 }

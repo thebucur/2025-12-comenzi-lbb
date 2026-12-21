@@ -51,19 +51,24 @@ test('the production plan includes unsent demand, local deficits and custom inve
   assert.deepEqual(stockItems(plan.products, { [custom.key]: '0' }), [])
 })
 
-test('a completed lab pickup stays in history but only stores need replenishment after early handover', () => {
+test('either handover or dispatch covers a quantity once while gross totals include every order', () => {
   const lab = { locationId: 'lab', locationName: 'LABORATOR' }
   const orders = [
     order(1, '10:00', { ...lab, deliveredAt: '2026-12-08' }),
     order(2, '10:00', { ...lab, preparedAt: '2026-12-08' }),
     order(3, '10:00', { deliveredAt: '2026-12-08' }),
     order(4, '10:00', { ...lab, method: 'delivery', sentAt: '2026-12-08' }),
+    order(5, '10:00', { sentAt: '2026-12-08', deliveredAt: '2026-12-08' }),
+    order(6, '10:00', { ...lab, method: 'delivery', deliveredAt: '2026-12-08' }),
   ]
   const [day] = groupCozonacSchedule(orders, null, '2026-12-08')
-  assert.deepEqual(day.locations.map(site => site.hours[0].orders.map(row => row.number)), [[3], [1, 2, 4]])
-  assert.deepEqual([day.total, day.remaining], [8, 4])
-  assert.deepEqual(day.locations.map(site => site.assortments[0].remaining), [2, 2])
-  assert.equal(productionPlan([], orders, []).demand.get('nuca-mare'), 4)
+  assert.deepEqual(day.locations.map(site => site.hours[0].orders.map(row => row.number)), [[3, 5], [1, 2, 4, 6]])
+  assert.deepEqual([day.total, day.remaining], [12, 2])
+  assert.deepEqual(day.locations.map(site => site.assortments[0].remaining), [0, 2])
+  assert.equal(productionPlan([], orders, []).demand.get('nuca-mare'), 2)
+  const [dispatch] = dispatchSchedule(orders, '', '2026-12-08').hoursByDay
+  assert.equal(dispatch.remaining, 2)
+  assert.deepEqual(dispatch.sites.flatMap(site => site.pending.map(row => row.number)), [3, 6])
 })
 
 test('direct pickups get their own preparation batch, separate from couriers at the same hour and location', () => {

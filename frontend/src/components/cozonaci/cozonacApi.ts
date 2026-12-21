@@ -8,9 +8,13 @@ export function cozonacError(error: unknown, fallback: string) {
   return isAxiosError(error) && typeof error.response?.data?.error === 'string' ? error.response.data.error : fallback
 }
 
-export async function deliverOrder(id: string, refresh: () => Promise<void>) {
+export async function changeHandover({ id, deliveredAt }: CozonacOrder, refresh: () => Promise<void>) {
   try {
-    await api.post('/cozonaci/deliver', { id }, orderEditAuthorization())
+    if (deliveredAt) {
+      await api.post('/cozonaci/undeliver', { id, deliveredAt }, orderEditAuthorization())
+    } else {
+      await api.post('/cozonaci/deliver', { id }, orderEditAuthorization())
+    }
   } finally {
     await refresh()
   }

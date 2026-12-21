@@ -339,6 +339,52 @@ test('lab uses the regular session for production and groups handovers by pickup
   assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
 })
 
+test('laboratory can ship one handed-over order and undo only its handover', async t => {
+  const state = { deliveredAt: null, sentAt: null }
+  const at = '2026-12-24T10:00:00.000Z'
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    bootstrap: data => ({ ...data, orders: [
+      { ...data.orders[2], ...state }, { ...data.orders[2], id: 'other', number: 5 },
+    ] }),
+    respond: ({ path }) => {
+      if (path.endsWith('/deliver')) state.deliveredAt = at
+      if (path.endsWith('/dispatch')) state.sentAt = at
+      if (path.endsWith('/undeliver')) state.deliveredAt = null
+      if (path.endsWith('/search')) return { orders: [{
+        id: '2', number: 3, method: 'pickup', clientName: 'Client 2', locationName: 'NORD', locationId: 'shop',
+        pickupDay: '2026-12-24', pickupTime: '10:00', items: [{ key: 'nuca', name: 'Nucă', quantity: 1 }], ...state,
+      }], next: null }
+    },
+  })
+  await page.getByRole('button', { name: 'Detalii comenzi' }).click()
+  await page.getByRole('searchbox').fill('#3C')
+  const result = page.locator('#cozonac-search-results summary')
+  await result.waitFor()
+  const panel = page.locator('#cozonac-dispatch')
+  await panel.getByText('10:00–11:00').click()
+  await panel.locator('button[aria-controls^=detalii-expediere-]').filter({ hasText: 'NORD' }).click()
+  const row = panel.getByRole('group', { name: 'Comanda #3C', exact: true })
+  const deliver = row.getByRole('button', { name: 'Predă', exact: true })
+  const undo = row.getByRole('button', { name: 'Anulează predarea' })
+  const shipped = row.getByRole('checkbox', { name: 'Trimisă' })
+  await deliver.click()
+  await undo.waitFor()
+  await result.getByText('Predată', { exact: true }).waitFor()
+  assert.equal(await shipped.isChecked(), false)
+  await shipped.click()
+  await row.getByRole('checkbox', { name: 'Trimisă', checked: true }).waitFor()
+  await row.getByText('Predată', { exact: true }).waitFor()
+  await undo.click()
+  await deliver.waitFor()
+  await result.getByText('Predată', { exact: true }).waitFor({ state: 'detached' })
+  await result.getByText('Trimisă', { exact: true }).waitFor()
+  assert.equal(await shipped.isChecked(), true)
+  assert.equal(await row.getByText('Predată', { exact: true }).count(), 0)
+  assert.deepEqual(requests.find(req => req.path.endsWith('/dispatch')).body.ids, ['2'])
+  assert.deepEqual(requests.find(req => req.path.endsWith('/undeliver')).body, { id: '2', deliveredAt: at })
+  assert.ok(!requests.some(req => req.path.endsWith('/unship')))
+})
+
 test('store edits its own order for another location and keeps the original associations', async t => {
   const { page, requests } = await dashboard(t, 'STORE')
   const schedule = page.locator('#cozonac-schedule-details')

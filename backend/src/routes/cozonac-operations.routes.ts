@@ -139,7 +139,7 @@ async function updateBalances(tx: Prisma.TransactionClient, locationId: string, 
 function snapshotOrder(order: CozonacOrder, items: CozonacItem[]) {
   const { id, number, method, locationId, locationName, address, clientName, phone, pickupDay, pickupTime, notes, cakeOrderId, cakeOrderNumber } = order
   return { id, number, method, locationId, locationName, address, clientName, phone, pickupDay, pickupTime, notes, cakeOrderId, cakeOrderNumber, items,
-    ...(method === 'pickup' && order.deliveredAt ? { replenishesFreeStock: true } : {}),
+    ...(method === 'pickup' && locationId !== COZONAC_LAB.id && order.deliveredAt ? { replenishesFreeStock: true } : {}),
   }
 }
 
@@ -175,7 +175,8 @@ function dispatchHandler(type: DispatchType) {
     const freeItems = parseCozonacItems(req.body?.freeItems ?? [], { allowEmpty: true })
     if (!ids.length && !freeItems.length) throw new CozonacOperationError(400, 'Selectează comenzi sau adaugă produse pentru stocul liber.')
     if (type === 'local' && freeItems.length) throw new CozonacOperationError(400, 'Alege doar comenzi pentru alocarea din stocul local.')
-    if (locationId === COZONAC_LAB.id && (type === 'local' || freeItems.length > 0)) {
+    const labPickup = locationId === COZONAC_LAB.id && type === 'local'
+    if (locationId === COZONAC_LAB.id && freeItems.length > 0) {
       throw new CozonacOperationError(400, 'Pentru curier se pot trimite doar comenzi cu livrare.')
     }
     return transaction(async tx => {
@@ -189,12 +190,15 @@ function dispatchHandler(type: DispatchType) {
 
       const destination = await locationName(tx, locationId)
       const orders = await findOrders(tx, ids)
-      const method = locationId === COZONAC_LAB.id ? 'delivery' : 'pickup'
+      const method = locationId === COZONAC_LAB.id && !labPickup ? 'delivery' : 'pickup'
       if (orders.some(order => order.locationId !== locationId || order.method !== method)) {
         throw new CozonacOperationError(409, 'Toate comenzile selectate trebuie să aibă aceeași destinație.')
       }
       if (orders.some(order => order.sentAt)) throw new CozonacOperationError(409, 'Cel puțin o comandă selectată a fost deja trimisă.')
-      if (type === 'local' && orders.some(order => order.deliveredAt)) {
+      if (labPickup && orders.some(order => !order.deliveredAt)) {
+        throw new CozonacOperationError(400, 'O ridicare din laborator poate fi marcată ca trimisă numai după predare.')
+      }
+      if (type === 'local' && !labPickup && orders.some(order => order.deliveredAt)) {
         throw new CozonacOperationError(409, 'Comenzile deja predate au consumat stoc local. Selectează-le pentru expediere din laborator.')
       }
 
@@ -207,7 +211,8 @@ function dispatchHandler(type: DispatchType) {
         })
         const replenishment = snapshotOrders.filter(order => order.replenishesFreeStock).flatMap(order => order.items)
         await updateBalances(tx, locationId, [...freeItems, ...replenishment], 'receive', actor)
-      } else {
+      } else if (!labPickup) {
+        // A lab pickup already debited this same stock at handover.
         await updateBalances(tx, locationId, reservedItems, 'allocate', actor)
       }
 
@@ -220,7 +225,7 @@ function dispatchHandler(type: DispatchType) {
       } })
 
       const sentAt = new Date()
-      if (type === 'local') {
+      if (type === 'local' && !labPickup) {
         await tx.cozonacOrder.updateMany({ where: { id: { in: ids }, preparedAt: null }, data: { preparedAt: sentAt } })
       }
       await tx.cozonacOrder.updateMany({
@@ -278,11 +283,15 @@ router.post('/unship', operation(async (req, actor) => {
   })
 }))
 
-async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor: Actor) {
+function handoverScope(actor: Actor) {
   if (!isLaboratory(actor) && (actor.role !== 'STORE' || !actor.locationId || actor.locationId === COZONAC_LAB.id)) {
     throw new CozonacOperationError(403, 'Contul nu poate preda comenzile acestei locații.')
   }
-  const scope = isLaboratory(actor) ? {} : { locationId: actor.locationId!, method: 'pickup' }
+  return isLaboratory(actor) ? {} : { locationId: actor.locationId!, method: 'pickup' }
+}
+
+async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor: Actor) {
+  const scope = handoverScope(actor)
   const where = { ...scope, id: { in: ids }, cancelledAt: null }
   const query = { where, orderBy: { number: 'asc' } } as const
   const orders = await tx.cozonacOrder.findMany(query)
@@ -318,6 +327,25 @@ router.post('/deliver', operation(async (req, actor) => {
   const id = readIdentifier(req.body?.id, 'ID-ul comenzii')
   const [order] = await transaction(tx => deliverOrders(tx, [id], actor))
   return order
+}))
+
+router.post('/undeliver', operation(async (req, actor) => {
+  const id = readIdentifier(req.body?.id, 'ID-ul comenzii')
+  const scope = handoverScope(actor)
+  return transaction(async tx => {
+    const order = await tx.cozonacOrder.findFirst({ where: { ...scope, id, cancelledAt: null } })
+    if (!order) throw new CozonacOperationError(404, 'Comanda nu a fost găsită.')
+    if (!order.deliveredAt) return order
+    if (req.body.deliveredAt !== undefined && req.body.deliveredAt !== order.deliveredAt.toISOString()) {
+      throw new CozonacOperationError(409, 'Predarea s-a schimbat. Verifică din nou comanda.')
+    }
+    // Sent items stay reserved. A later shipment already replenished any shop
+    // stock used for an early handover. Couriers debit stock only at dispatch.
+    if (order.method === 'pickup' && !order.sentAt) {
+      await updateBalances(tx, order.locationId, parseCozonacItems(order.items), 'undo-handover', actor)
+    }
+    return tx.cozonacOrder.update({ where: { id }, data: { deliveredAt: null } })
+  })
 }))
 
 router.post('/deliver-batch', operation(async (req, actor) => {

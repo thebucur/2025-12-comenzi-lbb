@@ -299,7 +299,9 @@ router.post('/reports/delivery', requireLaboratory, async (req, res, next) => {
         const transported = shipment?.snapshot.orders.find(row => row.id === id)
         if (!shipment || !transported) return { status: 409, error: `Lotul comenzii #${order.number}C nu este disponibil pentru această destinație.` }
         locationName ??= shipment.locationName
-        orders.push({ ...transported, id, dispatchId })
+        orders.push({ ...transported, id, dispatchId,
+          replenishesFreeStock: Boolean(transported.replenishesFreeStock && order.deliveredAt && order.deliveredAt <= order.sentAt),
+        })
       }
 
       const freeLines: Item[] = []
@@ -397,7 +399,8 @@ router.post('/reports/hour', requireLaboratory, async (req, res, next) => {
         const { id, number, pickupDay, pickupTime, method, locationName, locationId, clientName, address, phone, notes, cakeOrderNumber, protocol, sentFrom, dispatchId } = order
         return { id, number, pickupDay, pickupTime, method, locationName, locationId, clientName, address, phone, notes, cakeOrderNumber, protocol,
           sentFrom, dispatchId, sentAt: order.sentAt!.toISOString(), deliveredAt: order.deliveredAt?.toISOString() ?? null, items: order.items as unknown as Item[],
-          replenishesFreeStock: dispatchId !== null && (replenishedByDispatch.get(dispatchId)?.has(id) ?? false),
+          replenishesFreeStock: Boolean(order.deliveredAt && order.deliveredAt <= order.sentAt!
+            && dispatchId && replenishedByDispatch.get(dispatchId)?.has(id)),
         }
       })
       const printedAt = new Date()

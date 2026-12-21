@@ -23,7 +23,7 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   seed('free-lot', [], [item(5)])
   seed('other-site', [], [item(13)], 'elsewhere')
   const orders = [
-    { ...pickup, id: 'one', locationId: 'shop', sentAt: at, sentFrom: 'lab', dispatchId: 'first-lot', printedAt: at },
+    { ...pickup, id: 'one', locationId: 'shop', sentAt: at, deliveredAt: at as Date | null, sentFrom: 'lab', dispatchId: 'first-lot', printedAt: at },
     { ...pickup, id: 'two', locationId: 'shop', sentAt: at, sentFrom: 'lab', dispatchId: 'second-lot', printedAt: null as Date | null },
   ]
   const cozonacDispatch = {
@@ -114,6 +114,12 @@ test('delivery sheets can repeat selected orders while explicit free stock is in
   assert.deepEqual(repeatedSheet.freeItems, [])
   assert.equal(orders[1].printedAt, firstPrintedTime)
   assert.equal((await request('', { ...selection, requestId: 'empty', ids: [] })).status, 409)
+
+  orders[0].deliveredAt = null
+  const afterUndo = await request('', { ...selection, ids: ['one'], requestId: 'after-undo' })
+  assert.equal(afterUndo.status, 201)
+  assert.equal(rows.get(JSON.parse(afterUndo.output).id)!.snapshot.orders[0].replenishesFreeStock, false)
+  assert.equal(snapshot.orders[0].replenishesFreeStock, true)
 
   seed('replacement', [{ ...pickup, id: 'one' }], [])
   orders[0].dispatchId = 'replacement'

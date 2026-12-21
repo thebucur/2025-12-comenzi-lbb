@@ -8,10 +8,10 @@ import {
   shiftDay, stockItems, sumItems, type Group,
 } from './schedule'
 import { button, primary, input, categoryCard, categoryHeading, categoryBody, dateLabel } from './adminStyles'
-import { deliverOrder, openPdf, useCozonacBootstrap } from './cozonacApi'
+import { changeHandover, openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacPrint from './CozonacPrint'
-import { CancelOrderButton, FreeHistory } from './CozonacCorrections'
+import { CancelOrderButton, FreeHistory, HandoverButton } from './CozonacCorrections'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
 
@@ -28,7 +28,7 @@ const shippingStages = [
   { key: 'todo', label: 'De pregătit', color: 'bg-slate-100 text-slate-800' },
   { key: 'ready', label: 'Pregătit', color: 'bg-orange-100 text-orange-900' },
   { key: 'pending', label: 'De trimis', color: 'bg-amber-100 text-amber-950' },
-  { key: 'sent', label: 'Trimis', color: 'bg-emerald-100 text-emerald-900' },
+  { key: 'sent', label: 'Trimisă', color: 'bg-emerald-100 text-emerald-900' },
   { key: 'printed', label: 'Trimis și printat', color: 'bg-emerald-100 text-emerald-950' },
 ] as const
 function stageKey(order: CozonacOrder) {
@@ -204,12 +204,13 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
   }
 
   async function setShipped(group: Group, shipped: boolean) {
-    if (group.orders.some(isLabPickup)) return
     const orders = group.orders.filter(order => Boolean(order.sentAt) !== shipped)
+    if (!orders.length) return
     const ids = orders.map(order => order.id).sort()
     if (shipped) {
-      await postWithRequestId('dispatch', { ids, locationId: group.locationId, freeItems: [] })
-      selectDeliveryOrders(orders, true)
+      const direct = isLabPickup(orders[0])
+      await postWithRequestId(direct ? 'allocate' : 'dispatch', { ids, locationId: group.locationId, freeItems: [] })
+      if (!direct) selectDeliveryOrders(orders, true)
     } else {
       const adjustments = orders.map(order => {
         const destination = order.sentFrom === 'lab'
@@ -305,20 +306,21 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
           {group.orders.map(order => <div key={order.id} role="group" aria-label={`Comanda ${title(order.number)}`}
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-secondary/10 p-2 text-sm text-secondary">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <strong>{title(order.number)}</strong>
+              <strong id={`dispatch-order-${order.id}`}>{title(order.number)}</strong>
               <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
               <CozonacItems items={order.items} />
-              <ShippingStatus order={order} />
-              {order.deliveredAt
-                ? <span role="status" className={`${pill} bg-emerald-100 text-emerald-900`}>Predată</span>
-                : <button type="button" className={primary} disabled={busy}
-                    onClick={() => void action(() => deliverOrder(order.id, refresh), undefined, group.id)}>
-                    Marchează ca predată
-                  </button>}
+              {(!order.sentAt || order.printedAt) && <ShippingStatus order={order} />}
+              {order.deliveredAt && <span role="status" className={`${pill} bg-emerald-100 text-emerald-900`}>Predată</span>}
+              <HandoverButton order={order} disabled={busy} describedBy={`dispatch-order-${order.id}`}
+                onClick={() => void action(() => changeHandover(order, refresh), undefined, group.id)} />
+              {(!direct || order.deliveredAt || order.sentAt) && <label className="flex min-h-11 items-center gap-2 font-semibold">
+                <input type="checkbox" className="size-4 accent-purple-700" checked={Boolean(order.sentAt)}
+                  disabled={busy} aria-describedby={`dispatch-order-${order.id}`}
+                  onChange={() => void action(() => setShipped({ ...group, orders: [order] }, !order.sentAt), undefined, group.id)} />
+                Trimisă
+              </label>}
               <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
               {!admin && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
-              {!admin && order.sentAt && <button type="button" className={button} disabled={busy}
-                onClick={() => void action(() => setShipped({ ...group, orders: [order] }, false), undefined, group.id)}>Retrage trimiterea #{order.number}C</button>}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
               {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
                 to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>}
@@ -341,7 +343,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
               </label>
             )}
           </div>)}
-          {direct && <p className="text-sm text-secondary">Stocul laboratorului se actualizează la predare.</p>}
+          {direct && <p className="text-sm text-secondary">Stocul scade la predare. Dacă bifezi „Trimisă”, cantitatea rămâne rezervată și după anularea predării.</p>}
           {preparedAlreadyDelivered && <p className="text-sm text-secondary">Cozonacii comenzilor deja predate intră la liber după expediere.</p>}
           {group.locationId !== 'lab' && preparedOrders.length > 0 && <details className="rounded-xl bg-primary/60 p-3">
             <summary className="cursor-pointer text-sm font-semibold">Adaugă cozonaci la liber în lot</summary>
@@ -496,7 +498,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                   {day === today && <span className={`${pill} bg-purple-100 text-purple-950`}>Astăzi</span>}
                   <span className="text-sm font-medium">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</span>
                   <span className={`${pill} ${remaining ? 'bg-orange-100 text-orange-900' : 'bg-emerald-100 text-emerald-900'}`}>
-                    {remaining ? `${remaining} de trimis sau de predat` : 'Finalizat'}
+                    {remaining ? `${remaining} de trimis sau de predat` : 'Necesar acoperit'}
                   </span>
                 </button>
               </h3>

@@ -52,8 +52,8 @@ export const isLabPickup = (order: CozonacOrder) => order.locationId === 'lab' &
 
 export const canPrepare = (order: CozonacOrder) => !order.sentAt && !(order.locationId === 'lab' && order.deliveredAt)
 
-// An early store handover still needs replenishment. Lab pickups consume the central stock directly.
-const needsStock = (order: CozonacOrder) => isLabPickup(order) ? !order.deliveredAt : !order.sentAt
+// A later shipment can replenish a shop without adding production demand.
+const needsStock = (order: CozonacOrder) => !order.deliveredAt && !order.sentAt
 
 export function cozonacHourLabel(hour: string) {
   if (!hour) return 'Fără oră'

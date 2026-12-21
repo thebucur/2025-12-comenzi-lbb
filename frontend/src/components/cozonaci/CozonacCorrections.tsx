@@ -8,6 +8,16 @@ import type { CozonacItem, CozonacOrder, CozonacBootstrap } from './types'
 type Refresh = () => Promise<void>
 const signed = (amount: number) => amount > 0 ? '+' + amount : String(amount)
 
+export function HandoverButton({ order, disabled, onClick, describedBy }: {
+  order: CozonacOrder; disabled: boolean; onClick: () => void; describedBy?: string
+}) {
+  return <button type="button" disabled={disabled} onClick={onClick} aria-describedby={describedBy}
+    className={`min-h-11 rounded-xl px-3 py-2 text-sm font-bold disabled:opacity-50 ${order.deliveredAt
+      ? 'border border-purple-200 bg-purple-50 text-purple-900 hover:bg-purple-100' : 'btn-active'}`}>
+    {order.deliveredAt ? 'Anulează predarea' : 'Predă'}
+  </button>
+}
+
 export function ConfirmCorrection({ label, children, run, disabled }: {
   label: string; children: ReactNode; run: () => Promise<void>; disabled?: boolean
 }) {
@@ -45,7 +55,8 @@ type CancelOrder = Pick<CozonacOrder, 'id' | 'number' | 'clientName' | 'items' |
 export function CancelOrderButton({ order, onCancel }: { order: CancelOrder; onCancel: (at: string) => Promise<void> }) {
   if (order.cancelledAt) return null
   if (order.deliveredAt || order.sentAt) return <p className="text-sm text-secondary/80">
-    Pentru anulare, {order.deliveredAt ? 'corectează mai întâi predarea' : 'folosește „Retrage trimiterea” în Pregătire și expediere'}{order.deliveredAt && order.sentAt ? ', apoi retrage trimiterea' : ''}.
+    Pentru a anula comanda, {order.deliveredAt && 'anulează predarea'}{order.deliveredAt && order.sentAt && ', apoi '}
+    {order.sentAt && 'debifează „Trimisă” pe rândul comenzii din „Pregătire și expediere”'}.
   </p>
   return <ConfirmCorrection key={order.updatedAt} label="Anulează comanda" run={async () => {
     const { data } = await api.post('/cozonaci/orders/' + encodeURIComponent(order.id) + '/cancel',

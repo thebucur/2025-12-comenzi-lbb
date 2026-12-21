@@ -124,4 +124,15 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   fail = true
   assert.equal((await request('/print', plan)).status, 502)
   assert.equal(messages.length, 6)
+
+  // A shipped order is already covered. A courier handover covers the other
+  // ten units even without a shipment, leaving five units minus three on hand.
+  orders[0].deliveredAt = new Date()
+  orders[2].method = 'delivery'
+  orders[2].locationId = 'lab'
+  orders[2].deliveredAt = new Date()
+  const afterHandover = await (await request('/overview?kind=production' + range)).json()
+  assert.deepEqual(afterHandover.groups[0].totals, [2])
+  const afterGross = await (await request('/overview?kind=production&mode=ordered' + range)).json()
+  assert.deepEqual(afterGross.groups[0].totals, [105])
 })

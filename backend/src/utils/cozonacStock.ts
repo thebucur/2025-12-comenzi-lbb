@@ -1,5 +1,5 @@
 export type StockOperation = 'set' | 'produce' | 'sell' | 'undo'
-export type StockChange = StockOperation | 'dispatch' | 'dispatch-free' | 'receive' | 'allocate' | 'handover'
+export type StockChange = StockOperation | 'dispatch' | 'dispatch-free' | 'receive' | 'allocate' | 'handover' | 'undo-handover'
   | 'unship-lab-return' | 'unship-store-debit' | 'unship-local-release' | 'count' | 'cancel-sale' | 'return-lot' | 'remove-lot'
 
 export class CozonacOperationError extends Error {
@@ -27,6 +27,7 @@ export function deriveCozonacBalance(balance: StockBalance, change: StockChange,
       break
     case 'produce':
     case 'receive':
+    case 'undo-handover':
     case 'return-lot':
     case 'cancel-sale':
     case 'unship-lab-return':

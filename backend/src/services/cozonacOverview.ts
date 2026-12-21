@@ -3,7 +3,7 @@ import type { CozonacBalance, CozonacOrder, Prisma } from '@prisma/client'
 import { COZONAC_LAB, CozonacInputError, parsePickupDay, type CozonacItem } from '../utils/cozonacOrders'
 
 export type OverviewQuery = { kind: 'daily' | 'production'; from: string; to: string; days: string[]; mode?: 'remaining' | 'ordered' }
-type Order = Pick<CozonacOrder, 'pickupDay' | 'locationId' | 'method' | 'sentAt' | 'deliveredAt' | 'items'>
+type Order = Pick<CozonacOrder, 'pickupDay' | 'sentAt' | 'deliveredAt' | 'items'>
 type Stock = Pick<CozonacBalance, 'key' | 'name' | 'size' | 'quantity'>
 export type ReportRow = { key: string; name: string; values: number[] }
 export type ReportGroup = { label: string; totals: number[]; rows: ReportRow[] }
@@ -52,9 +52,7 @@ function dailyGroups(orders: Order[], days: string[]) {
 function productionGroups(orders: Order[], stock: Stock[], ordered: boolean) {
   const products = new Map(stock.map(item => [item.key, { ...item, needed: 0 }]))
   for (const order of orders) {
-    const direct = order.locationId === COZONAC_LAB.id && order.method === 'pickup'
-    // Direct pickups consume laboratory stock at handover. All other orders need dispatch.
-    if (!ordered && (direct ? order.deliveredAt : order.sentAt)) continue
+    if (!ordered && (order.sentAt || order.deliveredAt)) continue
     for (const item of order.items as unknown as CozonacItem[]) {
       const product = products.get(item.key) ?? { ...item, quantity: 0, needed: 0 }
       product.needed += item.quantity
@@ -74,7 +72,7 @@ export async function loadOverview(tx: Prisma.TransactionClient, query: Overview
   const { kind, days, from, to } = query
   const orders = await tx.cozonacOrder.findMany({
     where: { cancelledAt: null, pickupDay: days.length ? { in: days } : { gte: from, lte: to } },
-    select: { pickupDay: true, locationId: true, method: true, deliveredAt: true, sentAt: true, items: true },
+    select: { pickupDay: true, deliveredAt: true, sentAt: true, items: true },
     orderBy: { number: 'asc' },
   })
   const ordered = query.mode === 'ordered'
