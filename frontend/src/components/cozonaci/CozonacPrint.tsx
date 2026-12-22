@@ -4,7 +4,11 @@ import { cozonacError } from './cozonacApi'
 import { button, primary } from './adminStyles'
 import { formatBucharestDate } from '../../utils/date'
 
-type PrintRequest = { kind: 'order'; id: string } | {
+export type DispatchSelection = { day: string } & (
+  { scope: 'day' } | { scope: 'hour'; hour: string } | { scope: 'location'; locationId: string }
+)
+
+type PrintRequest = { kind: 'order'; id: string } | (DispatchSelection & { kind: 'dispatch-summary'; version?: string }) | {
   kind: 'daily' | 'production'; from: string; to: string; days: string[]; version: string
   mode?: 'remaining' | 'ordered'; printDay?: string
 }
@@ -46,7 +50,7 @@ export default function CozonacPrint({ request, admin, label = 'Printează coman
     {selected && <dialog ref={dialog} onClose={() => setSelected(undefined)} aria-labelledby={heading} onCancel={event => { if (busy) event.preventDefault() }}
       className="m-auto w-[calc(100%-2rem)] max-w-md rounded-3xl bg-white p-6 text-left text-secondary shadow-xl backdrop:bg-black/50">
       <h2 id={heading} className="text-xl font-bold">{title}</h2>
-      {selected.kind !== 'order' && !selected.printDay && <p className="mt-1 text-sm font-semibold">
+      {'days' in selected && !selected.printDay && <p className="mt-1 text-sm font-semibold">
         {selected.days.length ? selected.days.map(day => formatBucharestDate(day, { day: 'numeric', month: 'long', year: 'numeric' })).join(' · ')
           : (selected.kind === 'daily' ? 'Total general · ' : '') + [selected.from, selected.to].map(day =>
             formatBucharestDate(day, { day: 'numeric', month: 'short', year: 'numeric' })).join(' – ')}

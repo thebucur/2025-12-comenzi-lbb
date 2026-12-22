@@ -13,6 +13,7 @@ before(async () => {
         import { createRoot } from 'react-dom/client'
         import { BrowserRouter } from 'react-router-dom'
         import Dashboard from '../src/components/cozonaci/CozonacDashboard'
+        import History from '../src/components/cozonaci/CozonacOrderHistory'
         import { storeSession } from '../src/services/session'
         storeSession(true, { adminAccess: true, orderEditToken: 'admin-token', user: {
           id: 'a', username: 'admin', role: 'ADMIN', locationId: null,
@@ -21,7 +22,7 @@ before(async () => {
           id: 'u', username: 'user', role: window.userRole, locationId: window.locationId,
         } })
         createRoot(document.querySelector('main')).render(
-          <BrowserRouter><Dashboard admin={location.pathname === '/admin'} /></BrowserRouter>
+          <BrowserRouter>{location.pathname === '/my-orders' ? <History expanded /> : <Dashboard admin={location.pathname === '/admin'} />}</BrowserRouter>
         )`,
     },
     write: false, bundle: true, jsx: 'automatic', define: { 'import.meta.env': '{"DEV":true}' },
@@ -48,6 +49,10 @@ async function dashboard(t, role, query = '', fixture = {}) {
     requests.push({ path: url.pathname, method: req.method(), params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
     const response = fixture.respond?.(requests.at(-1))
     if (response) return route.fulfill({ json: response })
+    if (url.pathname.endsWith('/dispatch-summary')) {
+      return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF',
+        headers: { 'x-report-version': 'preview-' + url.searchParams.get('scope'), 'access-control-expose-headers': 'X-Report-Version' } })
+    }
     if (url.pathname.endsWith('/overview')) {
       const { from, to, kind, days, mode } = Object.fromEntries(url.searchParams)
       const selected = days?.split(',') ?? []
@@ -69,6 +74,7 @@ async function dashboard(t, role, query = '', fixture = {}) {
       id: editable[1], number: Number(editable[1]) + 1, method: 'pickup', locationId: 'lab', locationName: 'LABORATOR',
       pickupDay: '2026-12-24', pickupTime: '10:00', phone: '0700000000', clientName: 'Ana', staffName: 'Ioana',
       advance: 12.5, notes: 'Text', cakeOrderId: 'cake', cakeOrderNumber: 24, updatedAt: '2026-12-17T10:00:00.000Z',
+      protocol: editable[1] === '0',
       deliveredAt: editable[1] === '3' ? '2026-12-24' : null,
       items: [{ ...product, quantity: 1 }, { key: 'custom:small:mar', name: 'Măr', size: 'small', quantity: 2 }],
     } })
@@ -80,7 +86,7 @@ async function dashboard(t, role, query = '', fixture = {}) {
     const pickupDay = url.searchParams.get('from')
     const orders = ['lab', 'lab', 'shop', 'lab'].map((locationId, i) => ({
       id: String(i), number: i + 1, method: i === 1 ? 'delivery' : 'pickup', clientName: 'Client ' + i,
-      canEdit: role === 'LABORATORY' || (role === 'STORE' && i === 0),
+      canEdit: role === 'LABORATORY' || (role === 'STORE' && i === 0), protocol: i === 0,
       locationId, locationName: locationId === 'lab' ? 'LABORATOR' : 'NORD', pickupDay, pickupTime: '10:00',
       items: [{ ...product, quantity: 1 }], deliveredAt: i === 3 ? pickupDay : null,
     }))
@@ -90,13 +96,13 @@ async function dashboard(t, role, query = '', fixture = {}) {
     }
     return route.fulfill({ json: fixture.bootstrap?.(data, url.searchParams) ?? data })
   })
-  await page.goto('https://cozonaci.test/' + (admin ? 'admin' : 'cozonaci') + query)
+  await page.goto('https://cozonaci.test/' + (fixture.history ? 'my-orders' : admin ? 'admin' : 'cozonaci') + query)
   await page.evaluate(([userRole, locationId]) => {
     window.userRole = userRole
     window.locationId = locationId
   }, [admin ? 'STORE' : role, ownLocationId])
   await page.addScriptTag({ content: bundle })
-  await page.locator('section:visible').first().waitFor()
+  await page.locator(fixture.history ? '#istoric-cozonaci' : 'section:visible').first().waitFor()
   return { page, requests }
 }
 
@@ -192,7 +198,7 @@ test('mobile order search opens historical rows and preserves the selected day, 
   await field.fill('#42C')
   const row = results.locator('summary').filter({ hasText: '#42C' })
   await row.waitFor()
-  assert.match(await row.innerText(), /Ana Ionescu[\s\S]*2021[\s\S]*Protocol[\s\S]*LABORATOR[\s\S]*Predată/)
+  assert.match(await row.innerText(), /Protocol[\s\S]*Ana Ionescu[\s\S]*2021[\s\S]*LABORATOR[\s\S]*Predată/)
   assert.equal(await schedule.isVisible(), false)
   await field.fill('Ionescu')
   await button('Doar protocol').click()
@@ -245,6 +251,42 @@ test('free shipment above the days warns for each deficit and can be confirmed',
   const { requestId, ...body } = dispatches()[0].body
   assert.ok(requestId)
   assert.deepEqual(body, { locationId: 'shop', ids: [], freeItems: [{ ...ncsr, quantity: 5 }], confirmedDeficits: { ncsr: -2 } })
+})
+
+test('dispatch summaries open a PDF and print the previewed selection without shipping or marking orders', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    time: new Date('2026-12-22T09:00:00Z'), context: { viewport: { width: 360, height: 720 } },
+  })
+  const panel = page.locator('#cozonac-dispatch')
+  const day = '2026-12-22'
+  async function check(detail, selection) {
+    const title = 'Centralizare · 22 decembrie 2026 · ' + detail
+    const group = panel.getByRole('group', { name: title, exact: true })
+    const [viewer] = await Promise.all([
+      page.waitForEvent('popup'), group.getByRole('button', { name: 'Vezi PDF' }).click(),
+    ])
+    await group.getByRole('button', { name: 'Vezi PDF' }).waitFor()
+    const preview = requests.filter(req => req.path.endsWith('/dispatch-summary')).at(-1)
+    assert.equal(preview.method, 'GET')
+    assert.deepEqual(Object.fromEntries(preview.params), { day, ...selection })
+    assert.equal(preview.token, 'Bearer normal-token')
+    await viewer.close()
+    const count = requests.filter(req => req.method === 'POST').length
+    await group.getByRole('button', { name: 'Printează', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: title })
+    assert.equal(requests.filter(req => req.method === 'POST').length, count)
+    await dialog.getByRole('button', { name: 'Trimite' }).click()
+    await dialog.getByText('PDF-ul a fost trimis la adresa de print.').waitFor()
+    await dialog.getByRole('button', { name: 'Închide' }).click()
+    const print = requests.filter(req => req.method === 'POST').at(-1)
+    assert.match(print.path, /\/cozonaci\/print$/)
+    assert.deepEqual(print.body, { kind: 'dispatch-summary', day, ...selection, version: 'preview-' + selection.scope })
+  }
+  await check('Toate locațiile', { scope: 'day' })
+  await check('10:00–11:00', { scope: 'hour', hour: '10' })
+  await panel.getByRole('button', { name: 'Pe locații' }).click()
+  await check('NORD', { scope: 'location', locationId: 'shop' })
+  assert.equal(requests.filter(req => req.method !== 'GET').length, 3)
 })
 
 test('both dispatch views keep pending and printed orders under their Romanian calendar day across midnight', async t => {
@@ -385,6 +427,40 @@ test('laboratory can ship one handed-over order and undo only its handover', asy
   assert.ok(!requests.some(req => req.path.endsWith('/unship')))
 })
 
+test('store history labels only protocol orders before expanding them', async t => {
+  const order = { id: 'a', number: 7, clientName: 'Ana', pickupDay: '2026-12-24', items: [], protocol: true }
+  const { page } = await dashboard(t, 'STORE', '', {
+    history: true,
+    respond: ({ path }) => path.endsWith('/my-orders') && {
+      orders: [order, { ...order, id: 'b', number: 8, protocol: false }], next: null,
+    },
+  })
+  const rows = page.locator('#istoric-cozonaci details > summary')
+  await rows.last().waitFor()
+  assert.equal(await rows.getByText('Protocol', { exact: true }).count(), 1)
+  assert.match(await rows.first().innerText(), /#7C.*Protocol/)
+})
+
+test('store sees protocol on pickup and linked orders without laboratory controls', async t => {
+  const { page } = await dashboard(t, 'STORE', '', {
+    context: { viewport: { width: 360, height: 640 } },
+    bootstrap: data => ({ ...data, orders: [{ ...data.orders[2], protocol: true, cakeOrderId: 'cake', cakeOrderNumber: 24 }] }),
+    respond: ({ path }) => path.endsWith('/related') && { cakeOrderNumber: 24, orders: [
+      { id: 'other', number: 8, pickupDay: '2026-12-24', locationName: 'NORD', method: 'pickup', protocol: true },
+    ] },
+  })
+  const schedule = page.locator('#cozonac-schedule-details')
+  await schedule.locator('summary').first().click()
+  await schedule.getByText('NORD', { exact: true }).click()
+  await schedule.getByText('10:00–11:00').click()
+  const row = schedule.locator('summary').filter({ hasText: '#3C' })
+  await row.waitFor()
+  assert.match(await row.innerText(), /#3C[\s\S]*Protocol[\s\S]*Client 2/)
+  await row.click()
+  await schedule.locator('li').filter({ hasText: '#8C' }).getByText('Protocol', { exact: true }).waitFor()
+  assert.equal(await schedule.getByRole('button', { name: /Protocol/ }).count(), 0)
+})
+
 test('store edits its own order for another location and keeps the original associations', async t => {
   const { page, requests } = await dashboard(t, 'STORE')
   const schedule = page.locator('#cozonac-schedule-details')
@@ -397,6 +473,7 @@ test('store edits its own order for another location and keeps the original asso
   await page.getByText('Editează comanda #1C').waitFor()
   assert.equal(await page.getByLabel('Numele persoanei').inputValue(), 'Ioana')
   assert.equal(await page.getByLabel('Numele clientului').inputValue(), 'Ana')
+  assert.ok(await page.getByRole('region', { name: 'Detalii client' }).getByText('Protocol', { exact: true }).isVisible())
   assert.equal(await page.getByRole('checkbox', { name: 'Protocol' }).count(), 0)
   await page.getByLabel('Numele clientului').fill('Maria')
   await page.getByRole('button', { name: /Nucă/ }).click()

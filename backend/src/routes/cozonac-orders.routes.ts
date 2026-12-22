@@ -110,7 +110,7 @@ router.get('/my-orders', requireOperator, async (req, res) => {
       select: {
         id: true, number: true, clientName: true, pickupDay: true, pickupTime: true, method: true, address: true,
         locationName: true, items: true, cakeOrderNumber: true, notes: true, deliveredAt: true, sentAt: true, preparedAt: true,
-        cancelledAt: true, updatedAt: true,
+        protocol: true, cancelledAt: true, updatedAt: true,
       },
       orderBy: { number: 'desc' },
       take: HISTORY_PAGE_SIZE + 1,
@@ -396,7 +396,7 @@ router.get('/orders/:id/related', async (req, res) => {
     if (!current) return res.status(404).json({ error: 'Comanda nu este disponibilă.' })
     const orders = current.cakeOrderId ? await prisma.cozonacOrder.findMany({
       where: { ...scope, id: { not: id }, cakeOrderId: current.cakeOrderId, cancelledAt: null },
-      select: { id: true, number: true, pickupDay: true, pickupTime: true, method: true, locationName: true },
+      select: { id: true, number: true, pickupDay: true, pickupTime: true, method: true, locationName: true, protocol: true },
       orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
     }) : []
     res.set('Cache-Control', 'no-store').json({ cakeOrderNumber: current.cakeOrderNumber, orders })

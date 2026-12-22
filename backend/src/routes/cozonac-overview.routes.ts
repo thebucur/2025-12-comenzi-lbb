@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Router, type Response } from 'express'
 import prisma from '../lib/prisma'
-import { isLaboratory, isOrderAdmin, requireOperationsView } from '../middleware/order-edit-session'
+import { isLaboratory, isOrderAdmin, requireLaboratory, requireOperationsView } from '../middleware/order-edit-session'
 import { CozonacInputError } from '../utils/cozonacOrders'
 import { loadOverview, overviewQuery, type OverviewQuery } from '../services/cozonacOverview'
-import { orderPdf, overviewPdf } from '../services/cozonacPrint'
+import { dispatchSummaryPdf, orderPdf, overviewPdf } from '../services/cozonacPrint'
+import { loadDispatchSummary } from '../services/cozonacDispatchSummary'
 import { getConfiguredRecipientEmail, getDevCcEmail, sendPrintEmail } from '../services/email.service'
 
 const router = Router()
@@ -56,6 +57,27 @@ router.get('/overview', requireOperationsView, async (req, res, next) => {
   }
 })
 
+async function dispatchDocument(input: Record<string, unknown>) {
+  const report = await loadDispatchSummary(prisma, input)
+  const pdf = await dispatchSummaryPdf(report)
+  const version = createHash('sha256').update(pdf).digest('hex')
+  return { pdf, version, subject: report.subject, filename: report.filename }
+}
+
+router.get('/dispatch-summary', requireLaboratory, async (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store')
+  try {
+    const { pdf, filename, version } = await dispatchDocument(req.query)
+    res.set({
+      'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${filename}"`,
+      'Access-Control-Expose-Headers': 'X-Report-Version', 'X-Report-Version': version,
+    }).send(pdf)
+  } catch (error) {
+    if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
+    next(error)
+  }
+})
+
 router.post('/print', async (req, res) => {
   res.set('Cache-Control', 'no-store')
   const user = req.user!
@@ -74,6 +96,15 @@ router.post('/print', async (req, res) => {
       subject = 'Comandă cozonaci #' + order.number + 'C'
       filename = 'comanda-' + order.number + 'C.pdf'
       pdf = await orderPdf(order)
+    } else if (req.body?.kind === 'dispatch-summary') {
+      if (!isLaboratory(user)) throw new CozonacInputError('Operațiune rezervată laboratorului.', 403)
+      const document = await dispatchDocument(req.body)
+      if (req.body.version !== undefined && req.body.version !== document.version) {
+        throw new CozonacInputError('Centralizarea s-a schimbat. Deschide din nou PDF-ul înainte de a printa.', 409)
+      }
+      pdf = document.pdf
+      subject = document.subject
+      filename = document.filename
     } else {
       if (!central) throw new CozonacInputError('Nu ai acces la acest raport.', 403)
       const report = await overview(overviewQuery(req.body ?? {}))

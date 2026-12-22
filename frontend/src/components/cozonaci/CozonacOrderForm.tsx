@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { cozonacError } from './cozonacApi'
+import ProtocolBadge from './ProtocolBadge'
 import { requestId as createRequestId } from './schedule'
 import SavedOrderNotice, { conflictingOrder, type SavedOrder } from './SavedOrderNotice'
 import api, { orderEditAuthorization } from '../../services/api'
@@ -283,7 +284,7 @@ export default function CozonacOrderForm({ data, cake, editing, onCancel, onSave
           </fieldset>
 
           <section aria-label="Detalii client" className="card-neumorphic space-y-6">
-            <h3 className="text-xl font-bold text-secondary"><span aria-hidden="true">ℹ️ </span>Detalii client</h3>
+            <h3 className="text-xl font-bold text-secondary"><span aria-hidden="true">ℹ️ </span>Detalii client {!laboratory && protocol && <ProtocolBadge />}</h3>
             <label className="block font-bold">Numele clientului
               <input required maxLength={150} className={fieldClass} autoComplete="name" value={draft.clientName} onChange={event => setField('clientName', event.target.value)} />
             </label>

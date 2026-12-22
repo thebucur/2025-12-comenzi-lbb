@@ -6,9 +6,10 @@ import type { CozonacOrder } from './types'
 import CozonacPrint from './CozonacPrint'
 import { CancelOrderButton } from './CozonacCorrections'
 import CozonacItems from './CozonacItems'
+import ProtocolBadge from './ProtocolBadge'
 
 type HistoryOrder = Pick<CozonacOrder, 'id' | 'number' | 'clientName' | 'pickupDay' | 'pickupTime' | 'method' |
-  'address' | 'locationName' | 'items' | 'cakeOrderNumber' | 'notes' | 'deliveredAt' | 'sentAt' | 'preparedAt' | 'updatedAt' | 'cancelledAt'>
+  'address' | 'locationName' | 'items' | 'cakeOrderNumber' | 'notes' | 'protocol' | 'deliveredAt' | 'sentAt' | 'preparedAt' | 'updatedAt' | 'cancelledAt'>
 type History = { orders: HistoryOrder[]; next: number | null }
 
 async function loadHistory(before?: number, signal?: AbortSignal) {
@@ -61,7 +62,7 @@ export default function CozonacOrderHistory({ expanded }: { expanded?: boolean }
     {history?.orders.map(order => (
       <details key={order.id} className="rounded-xl border border-secondary/15 bg-white p-3 text-secondary">
         <summary className="cursor-pointer rounded font-semibold focus-visible:outline focus-visible:outline-purple-700">
-          <strong className="text-purple-800">#{order.number}C</strong> · {order.clientName}
+          <strong className="text-purple-800">#{order.number}C</strong>{order.protocol && <> <ProtocolBadge /></>} · {order.clientName}
           {order.cancelledAt && <strong className="text-red-800"> · Anulată</strong>}
           <span className="ml-1 inline-block text-sm font-normal text-secondary/80">{formatBucharestDate(`${order.pickupDay}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })}
             {order.pickupTime && ` · ${order.pickupTime}`}</span>

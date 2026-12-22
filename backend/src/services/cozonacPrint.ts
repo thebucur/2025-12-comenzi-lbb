@@ -3,6 +3,7 @@ import PDFDocument from 'pdfkit'
 import type { CozonacItem } from '../utils/cozonacOrders'
 import { reportDestination } from '../utils/cozonacOrders'
 import type { Overview, ReportGroup } from './cozonacOverview'
+import type { DispatchSummary } from './cozonacDispatchSummary'
 
 const date = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', dateStyle: 'medium' })
 const generated = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', dateStyle: 'medium', timeStyle: 'short' })
@@ -10,8 +11,9 @@ const ink = '#18243b'
 const muted = '#43526a'
 const left = 36
 
-function documentPdf(title: string, subtitle: string, columns: string[], groups: ReportGroup[], details: string[] = []) {
-  const doc = new PDFDocument({ size: 'A4', margin: left, autoFirstPage: false, info: { Title: title } })
+function startPdf(title: string, created = new Date()) {
+  const doc = new PDFDocument({ size: 'A4', layout: 'portrait', margin: left, autoFirstPage: false,
+    info: { Title: title, CreationDate: created } })
   doc.registerFont('Regular', require.resolve('@expo-google-fonts/roboto/400Regular/Roboto_400Regular.ttf'))
   doc.registerFont('Bold', require.resolve('@expo-google-fonts/roboto/700Bold/Roboto_700Bold.ttf'))
   const chunks: Buffer[] = []
@@ -20,6 +22,11 @@ function documentPdf(title: string, subtitle: string, columns: string[], groups:
     doc.on('end', () => resolve(Buffer.concat(chunks)))
     doc.on('error', reject)
   })
+  return { doc, result }
+}
+
+function documentPdf(title: string, subtitle: string, columns: string[], groups: ReportGroup[], details: string[] = []) {
+  const { doc, result } = startPdf(title)
   const stamp = generated.format(new Date())
   let y = 0
   let page = 0
@@ -79,6 +86,55 @@ function documentPdf(title: string, subtitle: string, columns: string[], groups:
     doc.font('Bold').fontSize(15).fillColor(ink).text('Total', left + 6, y + 6)
     cells(group.totals, y + 6, 16)
     y += 50
+  }
+  doc.end()
+  return result
+}
+
+const fullDay = new Intl.DateTimeFormat('ro-RO', { timeZone: 'Europe/Bucharest', dateStyle: 'long' })
+
+export function dispatchSummaryPdf(report: DispatchSummary) {
+  // Use the source revision time so preview and print produce identical bytes.
+  const { doc, result } = startPdf(report.subject, report.updatedAt)
+  const day = fullDay.format(new Date(report.day))
+  const width = 523
+  const bottom = 800
+  const band = 40
+  const nameWidth = width - 124
+  let page = 0
+  let y = 0
+  function newPage() {
+    doc.addPage()
+    doc.font('Bold').fontSize(11).fillColor(muted)
+      .text('CENTRALIZARE MARFĂ  /  COZONACI', left, 32, { width })
+      .text('Pag. ' + (++page), left, 32, { width, align: 'right' })
+    doc.fillColor(ink).fontSize(28).text(report.location || day, left, 54, { width })
+    if (report.location) doc.fontSize(18).text(day, left, doc.y + 3, { width })
+    y = doc.y + 16
+  }
+  function heading(label: string, total: number, continued: boolean) {
+    doc.rect(left, y, width, band).fill('#e1e8f3')
+    doc.rect(left, y, 4, band).fill(ink)
+    doc.font('Bold').fontSize(19).fillColor(ink)
+      .text(label, left + 12, y + 8, { width: 250 })
+      .text(total + (total === 1 ? ' bucată' : ' bucăți'), left + 250, y + 8, { width: width - 262, align: 'right' })
+    if (continued) doc.fontSize(12).fillColor(muted).text('continuare', left + 154, y + 13, { width: 92 })
+    y += band
+  }
+  newPage()
+  for (const { label, total, rows } of report.groups) {
+    for (const [index, row] of rows.entries()) {
+      const height = doc.font('Bold').fontSize(18).heightOfString(row.name, { width: nameWidth }) + 14
+      // Keep the interval with its first product and repeat it after a page break.
+      const nextPage = y + (index === 0 ? band : 0) + height > bottom
+      if (nextPage) newPage()
+      if (index === 0 || nextPage) heading(label, total, index > 0)
+      doc.font('Bold').fontSize(18).fillColor(ink).text(row.name, left + 12, y + 7, { width: nameWidth })
+      doc.text(String(row.quantity), left + width - 100, y + 7, { width: 88, align: 'right' })
+      y += height
+      doc.moveTo(left, y).lineTo(left + width, y).lineWidth(0.6).stroke('#bcc7d6')
+    }
+    y += 14
   }
   doc.end()
   return result

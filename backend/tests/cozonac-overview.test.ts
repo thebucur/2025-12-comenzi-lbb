@@ -15,6 +15,7 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   const order = (id: string, quantity: number, sent: boolean, locationId = 'shop', pickupDay = date, item = product) => ({
     id, number: Number(id), clientName: 'Test', createdById: 'owner', method: 'pickup', locationId, locationName: 'Test',
     pickupDay, pickupTime: sent ? '11:00' : '13:00', deliveredAt: null as Date | null, sentAt: sent ? new Date() : null,
+    updatedAt: new Date(), cancelledAt: null as Date | null,
     items: [{ ...item, quantity }],
   })
   const orders = [
@@ -26,8 +27,11 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   let recipientEmail = 'printer@example.invalid'
   const tx = {
     cozonacOrder: {
-      findMany: async ({ where: { pickupDay } }: any) => orders.filter(row => pickupDay.in
-        ? pickupDay.in.includes(row.pickupDay) : row.pickupDay >= pickupDay.gte && row.pickupDay <= pickupDay.lte),
+      findMany: async ({ where: { pickupDay, pickupTime, locationId, cancelledAt } }: any) => orders.filter(row =>
+        (cancelledAt !== null || !row.cancelledAt) && (!locationId || row.locationId === locationId) &&
+        (pickupTime === undefined || (pickupTime === '' ? !row.pickupTime : row.pickupTime.startsWith(pickupTime.startsWith))) &&
+        (typeof pickupDay === 'string' ? row.pickupDay === pickupDay : pickupDay.in
+          ? pickupDay.in.includes(row.pickupDay) : row.pickupDay >= pickupDay.gte && row.pickupDay <= pickupDay.lte)),
       findUnique: async ({ where }: any) => orders.find(row => row.id === where.id),
     },
     cozonacBalance: { findMany: async () => stock },
@@ -135,4 +139,89 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   assert.deepEqual(afterHandover.groups[0].totals, [2])
   const afterGross = await (await request('/overview?kind=production&mode=ordered' + range)).json()
   assert.deepEqual(afterGross.groups[0].totals, [105])
+
+  await t.test('dispatch summaries preview and email the same read-only PDF for each scope', async () => {
+    fail = false
+    orders.push({ ...order('7', 4, false, 'shop', date, manual), pickupTime: '13:30' },
+      { ...order('8', 1, false), pickupTime: '' },
+      { ...order('9', 90, false), cancelledAt: new Date() })
+    const before = structuredClone(orders)
+    const path = '/dispatch-summary?day=' + date
+    const base = { kind: 'dispatch-summary', day: date, scope: 'day' }
+    for (const role of ['shop', 'admin']) {
+      assert.equal((await request(path + '&scope=day', undefined, role)).status, 403)
+      assert.equal((await request('/print', base, role)).status, 403)
+    }
+    for (const invalid of ['hour', 'hour&hour=24', 'location', 'day&locationId=shop', 'unknown']) {
+      assert.equal((await request(path + '&scope=' + invalid)).status, 400)
+    }
+    assert.equal((await request(path + '&scope=hour&hour=08')).status, 404)
+    assert.equal((await request('/print', { ...base, version: 'outdated' })).status, 409)
+    assert.equal(messages.length, 6)
+    for (const selection of [
+      { scope: 'day' }, { scope: 'hour', hour: '13' }, { scope: 'location', locationId: 'shop' }, { scope: 'hour', hour: 'none' },
+    ]) {
+      const count = messages.length
+      const response = await request(path + '&' + new URLSearchParams(Object.entries(selection)))
+      assert.equal(response.status, 200)
+      assert.match(response.headers.get('content-disposition')!, /^inline;/)
+      assert.equal(response.headers.get('content-type'), 'application/pdf')
+      const version = response.headers.get('x-report-version')
+      assert.ok(version)
+      const pdf = Buffer.from(await response.arrayBuffer())
+      assert.equal(messages.length, count)
+      const print = await request('/print', { ...base, ...selection, version })
+      assert.equal(print.status, 200)
+      assert.equal(messages.length, count + 1)
+      const mime = messages[count]
+      assert.match(mime, /To: printer@example\.invalid/)
+      const file = Buffer.from(mime.split(/filename="[^"]+\.pdf"\r\n\r\n/)[1].split(/\r?\n--/)[0], 'base64')
+      assert.deepEqual(file, pdf)
+      const extracted = spawnSync('pdftotext', ['-layout', '-', '-'], { input: pdf })
+      if (extracted.error) continue
+      assert.equal(extracted.status, 0)
+      const text = extracted.stdout.toString()
+      assert.match(text, /19 decembrie 2026/)
+      assert.doesNotMatch(text, /#\d|comandă|predată/i)
+      if (selection.hour === 'none') {
+        assert.match(text, /Fără oră\s+1 bucată\s+NCSR\s+1/)
+        assert.doesNotMatch(text, /:00/)
+        continue
+      }
+      if (selection.scope === 'location') {
+        assert.match(text, /Test[\s\S]+13:00–14:00\s+4 bucăți\s+Măr și scorțișoară\s+4/)
+      } else {
+        assert.doesNotMatch(text, /Test/)
+        assert.match(text, /13:00–14:00\s+29 bucăți\s+NCSR\s+25\s+Măr și scorțișoară\s+4/)
+      }
+      if (selection.scope === 'hour') assert.doesNotMatch(text, /11:00|Fără oră/)
+      else assert.match(text, /11:00–12:00\s+80 bucăți[\s\S]*13:00–14:00[\s\S]*Fără oră/)
+    }
+    assert.deepEqual(orders, before)
+  })
+
+  await t.test('a long location summary repeats its headers and never splits a manual product row', async t => {
+    if (spawnSync('pdftotext', ['-v']).error) return t.skip('Poppler unavailable')
+    const items = Array.from({ length: 32 }, (_, i) => ({
+      ...manual, key: 'custom:small:produs-' + i, quantity: i + 1,
+      name: 'Sortiment ' + i + ' cu nucă, ciocolată, portocală confiată și cremă de migdale ' + i,
+    }))
+    orders.push({ ...order('10', 1, false, 'long'), items, locationName: 'CARAIMAN', pickupTime: '23:30' })
+    const response = await request('/dispatch-summary?day=' + date + '&scope=location&locationId=long')
+    const pdf = Buffer.from(await response.arrayBuffer())
+    const text = spawnSync('pdftotext', ['-layout', '-', '-'], { input: pdf }).stdout.toString()
+    const pages = text.split('\f').filter(page => page.trim())
+    assert.ok(pages.length > 1)
+    for (const [index, page] of pages.entries()) {
+      assert.match(page, /CARAIMAN\s+19 decembrie 2026\s+23:00–00:00/)
+      assert.match(page, /528 bucăți/)
+      if (index) assert.match(page, /continuare/)
+      assert.match(page, /Sortiment/)
+      assert.equal(page.match(/Sortiment/g)?.length, page.match(/migdale/g)?.length)
+    }
+    for (let i = 0; i < items.length; i++) {
+      const page = pages.find(page => page.includes('Sortiment ' + i + ' cu'))
+      assert.ok(page?.includes('migdale ' + i))
+    }
+  })
 })

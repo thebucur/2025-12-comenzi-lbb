@@ -11,6 +11,7 @@ import { button, primary, input, categoryCard, categoryHeading, categoryBody, da
 import { changeHandover, openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacPrint from './CozonacPrint'
+import DispatchSummaryActions from './DispatchSummaryActions'
 import { CancelOrderButton, FreeHistory, HandoverButton } from './CozonacCorrections'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
@@ -503,13 +504,20 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                 </button>
               </h3>
               <div id={`dispatch-${day}`} hidden={!open} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
+                {open && <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-1">
+                  <div>
+                    <h4 className="font-bold text-secondary">Centralizare pe zi</h4>
+                    <p className="text-sm text-secondary/80">Toate locațiile, pe intervale orare</p>
+                  </div>
+                  <DispatchSummaryActions selection={{ scope: 'day', day }} />
+                </div>}
                 {open && (dispatchView === 'hours' ? hours.map(hour => {
                   const expanded = openHours.includes(hour.id)
                   const contentId = `cozonac-hour-${day}-${hour.key || 'none'}`
                   const statuses = new Set(hour.orders.map(stageKey))
                   const quantity = count(hour.totals)
                   return <div key={hour.id} className="rounded-xl border border-secondary/15 bg-white">
-                    <div className="flex flex-col gap-1 px-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+                    <div className="flex flex-col gap-1 px-3 pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:pb-0">
                       <button type="button" aria-expanded={expanded} aria-controls={contentId}
                         className="flex min-h-12 min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg py-2 text-left text-purple-950"
                         onClick={() => setOpenHours(current => expanded ? current.filter(id => id !== hour.id) : [...current, hour.id])}>
@@ -523,6 +531,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                         </span>}
                         <span className="min-w-0 basis-full pl-5 text-sm font-medium text-secondary/80"><CozonacItems items={hour.totals} /></span>
                       </button>
+                      <DispatchSummaryActions selection={{ scope: 'hour', day, hour: hour.key || 'none' }} />
                     </div>
                     <div hidden={!expanded} id={contentId} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
                       {expanded && hour.locations.map(group => renderGroup(group, group.locationName))}
@@ -531,7 +540,10 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                   </div>
                 }) : sites.map(site => (
                   <section key={site.id} aria-label={site.name} className="space-y-2 rounded-xl border border-secondary/15 p-3">
-                    <h4 className="font-bold text-secondary">{site.name}</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="break-words font-bold text-secondary">{site.name}</h4>
+                      <DispatchSummaryActions selection={{ scope: 'location', day, locationId: site.id }} locationName={site.name} />
+                    </div>
                     <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-secondary/80">{site.pending.length
                       ? <><span>De trimis</span><CozonacItems items={sumItems(site.pending.flatMap(order => order.items))} /></>
                       : 'Nicio expediere în așteptare'}</p>

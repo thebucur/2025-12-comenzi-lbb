@@ -8,6 +8,7 @@ import { CancelOrderButton, ConfirmCorrection, FreeHistory, HandoverButton, Stoc
 import CozonacPrint from './CozonacPrint'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
+import ProtocolBadge from './ProtocolBadge'
 import { changeHandover, cozonacError, useCozonacBootstrap, useOrderSearch, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
 import { groupCozonacSchedule, isLabPickup, shiftDay, type CozonacScheduleHour } from './schedule'
@@ -167,7 +168,7 @@ function WalkInSales({ data, refresh }: { data: CozonacBootstrap; refresh: () =>
 
 type RelatedOrders = {
   cakeOrderNumber: number | null
-  orders: Array<Pick<CozonacOrder, 'id' | 'number' | 'pickupDay' | 'pickupTime' | 'locationName' | 'method'>>
+  orders: Array<Pick<CozonacOrder, 'id' | 'number' | 'pickupDay' | 'pickupTime' | 'locationName' | 'method' | 'protocol'>>
 }
 
 function OrderAssociations({ order, admin }: { order: CozonacOrder; admin: boolean }) {
@@ -207,7 +208,7 @@ function OrderAssociations({ order, admin }: { order: CozonacOrder; admin: boole
           <ul className="mt-1 space-y-1">
             {relatedOrders.map(item => (
               <li key={item.id} className="break-words">
-                <strong>#{item.number}C</strong> · {formatBucharestDate(`${item.pickupDay}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })}
+                <strong>#{item.number}C</strong>{item.protocol && <> <ProtocolBadge /></>} · {formatBucharestDate(`${item.pickupDay}T12:00:00`, { day: 'numeric', month: 'long', year: 'numeric' })}
                 {' · '}{item.pickupTime || 'Fără oră'} · {item.method === 'delivery' ? 'Livrare' : 'Ridicare'} · {item.locationName}
               </li>
             ))}
@@ -279,12 +280,12 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
       <summary className="cursor-pointer rounded-xl px-3 py-3 text-sm marker:text-purple-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700">
         <span className={`ml-1 inline-flex w-[calc(100%-1.25rem)] min-w-0 flex-wrap items-baseline gap-y-1 align-top ${central ? 'gap-x-3' : 'gap-x-2'}`}>
           <span id={identityId} className="font-bold tabular-nums">{!searchResult && (central || order.pickupTime) && `${order.pickupTime || 'Fără oră'} · `}#{order.number}C</span>
+          {order.protocol && <ProtocolBadge />}
           <span className="min-w-0 break-words font-bold">{order.clientName}</span>
           {searchResult ? <time dateTime={order.pickupDay} className="tabular-nums">
             {shortDay(order.pickupDay)}{order.pickupTime && ` · ${order.pickupTime}`}
           </time> : order.items.map(item => <span key={item.key} className="min-w-0 break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{item.quantity} × {item.name}</span>)}
           {order.cakeOrderNumber != null && <span className="text-xs font-bold text-purple-800">+ Tort #{order.cakeOrderNumber}</span>}
-          {order.protocol && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">Protocol</span>}
           {(central || order.method === 'delivery') && <span>{order.method === 'delivery' ? 'Livrare' : 'Ridicare'}</span>}
           {(searchResult || central || elsewhere) && <span className={elsewhere ? 'min-w-0 break-words text-xs font-bold text-amber-900' : 'min-w-0 break-words'}>{elsewhere ? `Altă locație · ${order.locationName}` : order.locationName}</span>}
           {central ? <>
@@ -343,7 +344,7 @@ function CancelledOrder({ order, admin }: { order: CozonacOrder; admin: boolean 
   return <details className="rounded-xl border border-red-100 bg-red-50 p-3">
     <summary className="cursor-pointer break-words">
       <strong>#{order.number}C · Anulată</strong> · {order.clientName} · {shortDay(order.pickupDay)} · {order.locationName}
-      {order.protocol && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-950">Protocol</span>}
+      {order.protocol && <> <ProtocolBadge /></>}
       <span className="block"><CozonacItems items={order.items} /></span>
     </summary>
     <p className="break-words">{order.pickupTime} {order.notes}</p>
