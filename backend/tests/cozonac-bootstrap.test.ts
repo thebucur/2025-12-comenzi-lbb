@@ -12,7 +12,7 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
     id: 'report-' + index, locationId: 'shop', locationName: 'CARAIMAN', createdAt: new Date(),
     snapshot: { type: 'delivery-sheet', orders: [{ phone: 'secret' }], freeItems: [] },
   }))
-  const free = { id: 'older', locationId: 'shop' }
+  const free = { id: 'older', locationId: 'shop', items: [{ key: 'ncsr', name: 'NCSR', size: 'large', quantity: 3 }] }
   let version = 1
   const reads: any[] = []
   const dispatchQueries: any[] = []
@@ -43,7 +43,8 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
       findFirst: async ({ where }: any) => archived.find(row => row.id === where.id),
       findMany: async (query: any) => {
         dispatchQueries.push(query)
-        if (query.where.freeSheetId === null) return [free]
+        if (query.where.freeSheetId === null) return [{ id: free.id, locationId: free.locationId,
+          snapshot: { freeItems: free.items, orders: [{ phone: 'secret' }] } }]
         const start = query.cursor ? archived.findIndex(row => row.id === query.cursor.id) + query.skip : 0
         return archived.slice(start, start + query.take).map(row => query.select && !query.select.snapshot
           ? { id: row.id, locationName: row.locationName, createdAt: row.createdAt } : row)

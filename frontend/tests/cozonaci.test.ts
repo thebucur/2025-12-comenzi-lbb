@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  canPrepare, deliveryDraft, dispatchSchedule, groupCozonacSchedule, productionPlan, shiftDay, stockItems, stockRequest,
+  needsStock, dispatchSchedule, groupCozonacSchedule, productionPlan, shiftDay, stockItems, stockRequest,
 } from '../src/components/cozonaci/schedule.ts'
 import type { CozonacOrder } from '../src/components/cozonaci/types.ts'
 
@@ -28,17 +28,6 @@ test('preparation and shipping batches respect the 100 order limit in both views
     assert.equal(plan.hoursByDay[0].hours[0].totals[0].quantity, (amount + 1) * 2)
     assert.equal(plan.hoursByDay[0].hours[0].orderCount, amount + 1)
   }
-})
-
-test('the free lots counted on screen are the exact IDs submitted per destination', () => {
-  const pending = [{ id: 'old', locationId: 'store' }, { id: 'new', locationId: 'other' }]
-  assert.deepEqual(deliveryDraft({}, pending), new Map([
-    ['store', { ids: [], freeShipmentIds: ['old'] }],
-    ['other', { ids: [], freeShipmentIds: ['new'] }],
-  ]))
-  assert.deepEqual(deliveryDraft({ a: 'store', b: 'store' }, pending), new Map([
-    ['store', { ids: ['a', 'b'], freeShipmentIds: ['old'] }],
-  ]))
 })
 
 test('the production plan includes unsent demand, local deficits and custom inventory without leaking balance metadata into retries', () => {
@@ -81,7 +70,7 @@ test('direct pickups get their own preparation batch, separate from couriers at 
   ], 'lab', '2026-12-08')
   const [hour] = plan.hoursByDay[0].hours
   assert.deepEqual(hour.locations.map(group => group.orders.map(row => row.number)), [[1, 2], [3]])
-  assert.deepEqual(hour.locations[0].orders.filter(canPrepare).map(row => row.number), [2])
+  assert.deepEqual(hour.locations[0].orders.filter(needsStock).map(row => row.number), [2])
   assert.equal(plan.hoursByDay[0].remaining, 4)
   assert.equal(plan.groups.size, 2)
   assert.equal(plan.hoursByDay[0].sites.length, 1)
@@ -104,9 +93,8 @@ test('locations classify active orders once by saved status and sort across pick
     order(9, '08:00'),
   ]
   const [day] = dispatchSchedule(orders, '', '2026-12-08').hoursByDay
-  const { todo, ready: prepared, done } = day.sites[0].stages
-  assert.deepEqual(todo.map(row => row.number), [9, 8])
-  assert.deepEqual(prepared.map(row => row.number), [1, 6, 5])
+  const { todo, done } = day.sites[0].stages
+  assert.deepEqual(todo.map(row => row.number), [9, 1, 6, 5, 8])
   assert.deepEqual(done.map(row => row.number), [3, 2, 4])
   assert.equal(day.orderCount, 8)
 })

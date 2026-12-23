@@ -183,7 +183,7 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   const ids = data.orders.filter((row: { locationId: string }) => row.locationId === locationId).map((row: { id: string }) => row.id)
   assert.equal(ids.length, 1001)
   const lots = (body: typeof data) => body.freeShipments.filter((lot: { locationId: string }) => lot.locationId === locationId)
-  assert.deepEqual(lots(data), [{ id: old.id, locationId }])
+  assert.deepEqual(lots(data), [{ id: old.id, locationId, items }])
   assert.equal(data.dispatches, undefined)
   assert.equal(data.movements, undefined)
   const poll = path + '&version=' + data.version
@@ -201,7 +201,7 @@ test('cozonaci on PostgreSQL: role access, central pickup, duplicate submissions
   assert.equal(page.reports.length, 20)
   assert.ok(page.next)
   assert.equal(page.reports[0].snapshot, undefined)
-  const sheet = { locationId, ids: [], freeShipmentIds: [old.id], requestId: randomUUID() }
+  const sheet = { locationId, freeItems: items, freeShipmentIds: [old.id], requestId: randomUUID() }
   assert.equal((await call('/reports/delivery', admin, sheet)).status, 403)
   const sheets = await Promise.all([call('/reports/delivery', lab, sheet), call('/reports/delivery', lab, { ...sheet, requestId: randomUUID() })])
   assert.deepEqual(sheets.map(res => res.status).sort(), [201, 409])

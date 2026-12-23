@@ -1,7 +1,8 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
 import api, { orderEditAuthorization } from '../../services/api'
 import { button, primary, timestamp } from './adminStyles'
-import { cozonacError, usePagedHistory } from './cozonacApi'
+import { changeHandover, cozonacError, useLabHandover, usePagedHistory } from './cozonacApi'
+import { isLabPickup } from './schedule'
 import CozonacItems from './CozonacItems'
 import type { CozonacItem, CozonacOrder, CozonacBootstrap } from './types'
 
@@ -16,6 +17,54 @@ export function HandoverButton({ order, disabled, onClick, describedBy }: {
       ? 'border border-purple-200 bg-purple-50 text-purple-900 hover:bg-purple-100' : 'btn-active'}`}>
     {order.deliveredAt ? 'Anulează predarea' : 'Predă'}
   </button>
+}
+
+export function LabOrderActions({ order, disabled, describedBy, refresh }: {
+  order: CozonacOrder; disabled: boolean; describedBy: string; refresh: Refresh
+}) {
+  const handover = useLabHandover()
+  const [working, setWorking] = useState(false)
+  const [error, setError] = useState('')
+  const direct = isLabPickup(order)
+  const details = <><p>#{order.number}C · {order.locationName}</p><CozonacItems items={order.items} /></>
+  async function submit() {
+    setWorking(true)
+    setError('')
+    try { await handover([order]) }
+    catch (reason) { setError(cozonacError(reason, 'Predarea nu a fost confirmată. Verifică starea comenzii.')) }
+    finally { await refresh(); setWorking(false) }
+  }
+  return <>
+    {!order.deliveredAt && (!order.sentAt || direct) && <HandoverButton order={order} describedBy={describedBy}
+      disabled={disabled || working} onClick={() => void submit()} />}
+    {order.deliveredAt && <ConfirmCorrection label="Anulează predarea" disabled={disabled}
+      run={() => changeHandover(order, refresh)}>
+      {details}
+      <p>{!order.sentAt && order.method === 'pickup'
+        ? 'Produsele revin în stocul ' + order.locationName + '.'
+        : 'Stocul rămâne neschimbat.'}</p>
+    </ConfirmCorrection>}
+    {order.sentAt && <ConfirmCorrection label="Retrage trimiterea" disabled={disabled} run={async () => {
+      await api.post('/cozonaci/unship', {
+        ids: [order.id], dispatchId: order.dispatchId, deliveredAt: order.deliveredAt,
+      }, orderEditAuthorization())
+      await refresh()
+    }}>
+      {details}
+      <p>{order.sentFrom === 'lab'
+        ? 'Produsele revin în laborator.' + (order.deliveredAt && order.method === 'pickup'
+          ? ' Stocul liber din ' + order.locationName + ' scade cu aceleași cantități.' : '')
+        : order.deliveredAt ? 'Stocul rămâne neschimbat.' : 'Produsele revin în stocul ' + order.locationName + '.'}</p>
+    </ConfirmCorrection>}
+    {order.deliveredAt && !order.sentAt && !direct && <ConfirmCorrection
+      label={order.method === 'pickup' ? 'Reaprovizionează locația' : 'Înregistrează expedierea'}
+      disabled={disabled} run={async () => { await handover([order]); await refresh() }}>
+      {details}
+      <p>Comanda a fost deja predată. Produsele se scad din laborator
+        {order.method === 'pickup' && ' și intră în stocul liber din ' + order.locationName}.</p>
+    </ConfirmCorrection>}
+    {error && <p role="alert" className="text-sm font-bold text-red-800">{error}</p>}
+  </>
 }
 
 export function ConfirmCorrection({ label, children, run, disabled }: {
@@ -56,7 +105,7 @@ export function CancelOrderButton({ order, onCancel }: { order: CancelOrder; onC
   if (order.cancelledAt) return null
   if (order.deliveredAt || order.sentAt) return <p className="text-sm text-secondary/80">
     Pentru a anula comanda, {order.deliveredAt && 'anulează predarea'}{order.deliveredAt && order.sentAt && ', apoi '}
-    {order.sentAt && 'debifează „Trimisă” pe rândul comenzii din „Pregătire și expediere”'}.
+    {order.sentAt && 'retrage trimiterea în „Pregătire și expediere”'}.
   </p>
   return <ConfirmCorrection key={order.updatedAt} label="Anulează comanda" run={async () => {
     const { data } = await api.post('/cozonaci/orders/' + encodeURIComponent(order.id) + '/cancel',

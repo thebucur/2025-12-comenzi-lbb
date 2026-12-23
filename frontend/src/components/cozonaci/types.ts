@@ -57,7 +57,7 @@ export type CozonacMovement = {
   createdAt: string
 }
 
-export type FreeShipment = { id: string; locationId: string }
+export type FreeShipment = { id: string; locationId: string; items: CozonacItem[] }
 export type StockAlert = { id: string; locationId: string; createdAt: string; items: CozonacItem[]; difference: number }
 
 export type CozonacRole = UserRole

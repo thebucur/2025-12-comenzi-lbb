@@ -247,7 +247,7 @@ export default function CozonacOrderForm({ data, cake, editing, onCancel, onSave
       </h2>
       <form className="space-y-6 sm:space-y-8" onSubmit={submit}>
         {locked ? <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">Comanda a fost expediată sau predată. Produsele și datele de predare sunt blocate.</p>
-          : editing?.preparedAt && <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">Dacă schimbi produsele, metoda, locația, data sau ora, comanda trebuie marcată din nou ca pregătită.</p>}
+          : editing?.preparedAt && <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">Dacă schimbi produsele, metoda, locația, data sau ora, se elimină marcajul „Pregătită”.</p>}
         <fieldset disabled={saving || !!conflict} className="min-w-0 space-y-6 sm:space-y-8">
           <fieldset disabled={locked} className="min-w-0 space-y-6 sm:space-y-8 disabled:opacity-70">
             <OrderMethodCards value={draft.method} onChange={method => setField('method', method)} />

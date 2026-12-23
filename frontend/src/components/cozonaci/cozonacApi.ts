@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAxiosError } from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
-import { stockRequest, type StockChange } from './schedule'
-import type { CozonacBootstrap, CozonacOrder } from './types'
+import { isLabPickup, requestId, stockRequest, type StockChange } from './schedule'
+import type { CozonacBootstrap, CozonacItem, CozonacOrder } from './types'
 
 export function cozonacError(error: unknown, fallback: string) {
   return isAxiosError(error) && typeof error.response?.data?.error === 'string' ? error.response.data.error : fallback
@@ -17,6 +17,30 @@ export async function changeHandover({ id, deliveredAt }: CozonacOrder, refresh:
     }
   } finally {
     await refresh()
+  }
+}
+
+// Only counter pickups finish in the lab. For a shop or courier, reserve the
+// products by dispatching them and leave the customer handover independent.
+export function useLabHandover() {
+  const keys = useRef(new Map<string, string>())
+  return async (orders: CozonacOrder[], options: { allocate?: boolean; freeItems?: CozonacItem[] } = {}) => {
+    if (!orders.length) return
+    const first = orders[0]
+    const ids = orders.map(order => order.id).sort()
+    if (isLabPickup(first)) {
+      const path = ids.length === 1 ? '/cozonaci/deliver' : '/cozonaci/deliver-batch'
+      const body = ids.length === 1 ? { id: first.id } : { ids }
+      await api.post(path, { ...body, labPickupOnly: true }, orderEditAuthorization())
+      return
+    }
+    const path = options.allocate ? '/cozonaci/allocate' : '/cozonaci/dispatch'
+    const body = { ids, locationId: first.locationId, freeItems: options.freeItems ?? [], pendingOnly: !first.deliveredAt }
+    const key = JSON.stringify([path, body])
+    const id = keys.current.get(key) ?? requestId()
+    keys.current.set(key, id)
+    await api.post(path, { ...body, requestId: id }, orderEditAuthorization())
+    keys.current.delete(key)
   }
 }
 

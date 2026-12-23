@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
-import { COZONAC_CATALOG, COZONAC_LAB, CozonacInputError, parsePickupDay } from './cozonacOrders'
+import { COZONAC_CATALOG, COZONAC_LAB, CozonacInputError, parsePickupDay, type CozonacItem } from './cozonacOrders'
 
 const bucharest = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Bucharest' })
 const HISTORY_DAYS = 15
@@ -14,15 +14,19 @@ export function cozonacPeriod(start: unknown, end: unknown, defaultDays = 15) {
   return { from, to }
 }
 
-export function pendingFreeShipments(tx: Prisma.TransactionClient, locationId?: string) {
-  return tx.cozonacDispatch.findMany({
+export async function pendingFreeShipments(tx: Prisma.TransactionClient, locationId?: string) {
+  const rows = await tx.cozonacDispatch.findMany({
     where: { locationId, freeSheetId: null, freeCancelledAt: null, AND: [
       { snapshot: { path: ['type'], equals: 'shipment' } },
       { snapshot: { path: ['freeItems'], not: [] } },
     ] },
-    select: { id: true, locationId: true },
+    select: { id: true, locationId: true, snapshot: true },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   })
+  // Mixed shipments also contain customer details. Only send the free products to the editor.
+  return rows.map(({ id, locationId, snapshot }) => ({
+    id, locationId, items: (snapshot as unknown as { freeItems: CozonacItem[] }).freeItems,
+  }))
 }
 
 export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: string, admin: boolean,

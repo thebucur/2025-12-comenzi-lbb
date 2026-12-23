@@ -5,7 +5,7 @@ import { Router, type Response } from 'express'
 import PDFDocument from 'pdfkit'
 import prisma from '../lib/prisma'
 import { requireLaboratory, requireOperationsView } from '../middleware/order-edit-session'
-import { reportDestination } from '../utils/cozonacOrders'
+import { COZONAC_LAB, CozonacInputError, parseCozonacItems, reportDestination } from '../utils/cozonacOrders'
 import { pendingFreeShipments } from '../utils/cozonacBootstrap'
 
 type Item = { key: string; name: string; size: string; quantity: number }
@@ -18,7 +18,7 @@ type ReportOrder = {
 type ShipmentOrder = ReportOrder & { id: string }
 type ShipmentSnapshot = { orders: ShipmentOrder[]; freeItems: Item[]; type: 'shipment' }
 type DeliverySheetSnapshot = {
-  type: 'delivery-sheet'; requestedOrderIds: string[]; orders: Array<ShipmentOrder & { dispatchId: string }>
+  type: 'delivery-sheet'; freeOnly?: boolean; requestedOrderIds: string[]; orders: Array<ShipmentOrder & { dispatchId: string }>
   freeItems: Item[]; freeShipmentIds: string[]
 }
 type DeliveryDocument = { id: string; locationId: string; locationName: string; createdAt: Date }
@@ -245,99 +245,119 @@ router.get('/reports/dispatch/:id', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
+function renderFreeSheet(res: Response, location: string, items: Item[], date: Date, id?: string) {
+  renderPdf(res, id ? 'fisa-livrare-' + id.slice(0, 8) + '.pdf' : 'ciorna-livrare.pdf', pdf => {
+    const { doc, text, bold } = pdf
+    const { margins, width, height } = doc.page
+    const right = width - margins.right
+    const labelWidth = right - margins.left - 100
+    let page = 0
+    function header() {
+      title(pdf, 'Fișă de livrare • Marfă la liber',
+        [id ? 'Fișă ' + id.slice(0, 8) : 'CIORNĂ', niceTimestamp.format(date), 'Pagina ' + ++page].join(' / '))
+      box(pdf, location, { ...summaryStyle, size: 23 })
+      line(pdf, 'Total: ' + countItems(items) + ' buc.  •  ' + sizeTotals(items), true, 16)
+      doc.moveDown(0.35)
+    }
+    header()
+    for (const item of items) {
+      const label = text(item.name + (item.size === 'small' ? ' · mic' : ' · mare'))
+      const rowHeight = doc.font(bold).fontSize(17).heightOfString(label, { width: labelWidth }) + 18
+      if (doc.y + rowHeight > height - margins.bottom) {
+        doc.addPage()
+        header()
+      }
+      const top = doc.y
+      doc.font(bold).fontSize(17).text(label, margins.left, top + 8, { width: labelWidth })
+      doc.text(String(item.quantity), right - 90, top + 8, { width: 90, align: 'right' })
+      doc.y = top + rowHeight
+      doc.x = margins.left
+      doc.moveTo(margins.left, doc.y).lineTo(right, doc.y).stroke('#D5DDED')
+    }
+  })
+}
+
+function sheetInput(body: Record<string, unknown>) {
+  const { locationId, ids, freeShipmentIds, freeItems } = body
+  if (!isReportId(locationId) || locationId === COZONAC_LAB.id ||
+    (ids !== undefined && (!Array.isArray(ids) || ids.length)) ||
+    !Array.isArray(freeShipmentIds) || !freeShipmentIds.every(isReportId) ||
+    new Set(freeShipmentIds).size !== freeShipmentIds.length) {
+    throw new CozonacInputError('Alege o cofetărie și include doar marfă la liber.')
+  }
+  return { locationId, freeShipmentIds: [...freeShipmentIds].sort(), items: parseCozonacItems(freeItems) }
+}
+
+async function sheetLocation(tx: Prisma.TransactionClient, input: ReturnType<typeof sheetInput>) {
+  const site = await tx.location.findFirst({
+    where: { id: input.locationId, isDeliveryLocation: true }, select: { name: true },
+  })
+  if (!site) throw new CozonacInputError('Locația selectată nu a fost găsită.', 404)
+  const pending = await pendingFreeShipments(tx, input.locationId)
+  if (JSON.stringify(pending.map(lot => lot.id).sort()) !== JSON.stringify(input.freeShipmentIds)) {
+    throw new CozonacInputError('Loturile la liber s-au schimbat. Verifică produsele înainte de generare.', 409)
+  }
+  return site.name
+}
+
+router.post('/reports/delivery/preview', requireLaboratory, async (req, res, next) => {
+  try {
+    const input = sheetInput(req.body ?? {})
+    const name = await sheetLocation(prisma, input)
+    renderFreeSheet(res, name, input.items, new Date())
+  } catch (error) {
+    if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
+    next(error)
+  }
+})
+
 router.post('/reports/delivery', requireLaboratory, async (req, res, next) => {
   try {
-    const { locationId, ids, requestId, freeShipmentIds: shownLots } = req.body ?? {}
-    if (!isReportId(locationId) || !Array.isArray(ids) || ids.length > MAX_SELECTED_ORDERS || !ids.every(isReportId)
-      || !Array.isArray(shownLots) || !shownLots.every(isReportId) || new Set(shownLots).size !== shownLots.length
-      || new Set(ids).size !== ids.length || typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) {
-      return res.status(400).json({ error: 'Selecția pentru fișa de livrare este invalidă.' })
+    const input = sheetInput(req.body ?? {})
+    const { locationId, freeShipmentIds, items } = input
+    const { requestId } = req.body
+    if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) {
+      throw new CozonacInputError('Identificatorul fișei este invalid.')
     }
-    const requestedOrderIds: string[] = [...ids].sort()
-    const shown = new Set(shownLots)
-    const sameFreeLots = (lots: string[]) => lots.length === shown.size && lots.every(id => shown.has(id))
     const createdById = req.user!.id
     const result = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(29384617)`
       const previous = await tx.cozonacDispatch.findUnique({ where: { requestId } })
       if (previous) {
-        const snapshot = previous.snapshot as unknown as Partial<DeliverySheetSnapshot>
-        if (previous.createdById !== createdById || previous.locationId !== locationId || snapshot.type !== 'delivery-sheet'
-          || !sameFreeLots(snapshot.freeShipmentIds ?? [])
-          || JSON.stringify(snapshot.requestedOrderIds) !== JSON.stringify(requestedOrderIds)) {
-          return { status: 409, error: 'Identificatorul a fost folosit pentru o altă operațiune.' }
+        const saved = previous.snapshot as unknown as DeliverySheetSnapshot
+        if (previous.createdById !== createdById || previous.locationId !== locationId ||
+          saved.type !== 'delivery-sheet' || !saved.freeOnly ||
+          JSON.stringify(saved.freeShipmentIds) !== JSON.stringify(freeShipmentIds) ||
+          JSON.stringify(parseCozonacItems(saved.freeItems)) !== JSON.stringify(items)) {
+          throw new CozonacInputError('Identificatorul a fost folosit pentru o altă fișă.', 409)
         }
         return { status: 200, id: previous.id }
       }
 
-      const selected = await tx.cozonacOrder.findMany({ where: { id: { in: requestedOrderIds } },
-        orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
-      })
-      if (selected.length !== requestedOrderIds.length) return { status: 404, error: 'Cel puțin o comandă selectată nu a fost găsită.' }
-
-      const freeShipmentIds = (await pendingFreeShipments(tx, locationId)).map(row => row.id)
-      if (!sameFreeLots(freeShipmentIds)) {
-        return { status: 409, error: 'Loturile la liber s-au schimbat. Verifică selecția actualizată și încearcă din nou.' }
-      }
-      const shipmentIds = new Set([...freeShipmentIds, ...selected.flatMap(order => order.dispatchId ? [order.dispatchId] : [])])
-      const records = await tx.cozonacDispatch.findMany({
-        where: { locationId, id: { in: [...shipmentIds] }, snapshot: { path: ['type'], equals: 'shipment' } },
-        select: { id: true, locationName: true, snapshot: true },
-      })
-      const shipments = new Map(records.map(row => [row.id, {
-        locationName: row.locationName, snapshot: row.snapshot as unknown as ShipmentSnapshot,
-      }]))
-
-      const orders: DeliverySheetSnapshot['orders'] = []
-      let locationName: string | undefined
-      for (const order of selected) {
-        const { id, dispatchId } = order
-        if (order.locationId !== locationId || !order.sentAt || order.sentFrom !== 'lab' || !dispatchId) {
-          return { status: 409, error: 'Fișa poate include doar comenzi expediate din laborator către destinația selectată.' }
-        }
-        const shipment = shipments.get(dispatchId)
-        const transported = shipment?.snapshot.orders.find(row => row.id === id)
-        if (!shipment || !transported) return { status: 409, error: `Lotul comenzii #${order.number}C nu este disponibil pentru această destinație.` }
-        locationName ??= shipment.locationName
-        orders.push({ ...transported, id, dispatchId,
-          replenishesFreeStock: Boolean(transported.replenishesFreeStock && order.deliveredAt && order.deliveredAt <= order.sentAt),
-        })
-      }
-
-      const freeLines: Item[] = []
-      for (const shipmentId of freeShipmentIds) {
-        const shipment = shipments.get(shipmentId)
-        if (!shipment) return { status: 409, error: 'Lotul la liber nu mai este disponibil.' }
-        locationName ??= shipment.locationName
-        freeLines.push(...shipment.snapshot.freeItems)
-      }
-      if (!locationName) return { status: 409, error: 'Destinația nu are comenzi selectate sau cozonaci la liber disponibili pentru o nouă fișă.' }
-
-      const printedAt = new Date()
+      // The sheet records the operator's final list. Only dispatch operations move stock.
+      const locationName = await sheetLocation(tx, input)
       const snapshot: DeliverySheetSnapshot = {
-        type: 'delivery-sheet', requestedOrderIds, orders, freeItems: totals(freeLines), freeShipmentIds,
+        type: 'delivery-sheet', freeOnly: true, orders: [], requestedOrderIds: [], freeItems: items, freeShipmentIds,
       }
-      const report = await tx.cozonacDispatch.create({ data: {
-        requestId, locationId, locationName, createdById, createdAt: printedAt, snapshot,
-      }, select: { id: true } })
+      const report = await tx.cozonacDispatch.create({
+        data: { requestId, locationId, locationName, createdById, snapshot }, select: { id: true },
+      })
       if (freeShipmentIds.length) {
         const assigned = await tx.cozonacDispatch.updateMany({
-          where: { id: { in: freeShipmentIds }, locationId, freeSheetId: null }, data: { freeSheetId: report.id },
+          where: { id: { in: freeShipmentIds }, locationId, freeSheetId: null, freeCancelledAt: null },
+          data: { freeSheetId: report.id },
         })
-        if (assigned.count !== freeShipmentIds.length) throw new Error('Loturile la liber s-au modificat în timpul salvării.')
-      }
-      const unprintedIds = selected.filter(order => !order.printedAt).map(order => order.id)
-      if (unprintedIds.length) {
-        const marked = await tx.cozonacOrder.updateMany({
-          where: { id: { in: unprintedIds }, printedAt: null, sentAt: { not: null }, sentFrom: 'lab' }, data: { printedAt },
-        })
-        if (marked.count !== unprintedIds.length) throw new Error('Selecția din fișa de livrare s-a modificat în timpul salvării.')
+        if (assigned.count !== freeShipmentIds.length) {
+          throw new CozonacInputError('Loturile la liber s-au modificat în timpul salvării.', 409)
+        }
       }
       return { status: 201, id: report.id }
     }, { isolationLevel: 'ReadCommitted', maxWait: 5_000, timeout: 15_000 })
-    res.set('Cache-Control', 'private, no-store')
-    return res.status(result.status).json(result.id ? { id: result.id } : { error: result.error })
-  } catch (error) { next(error) }
+    res.set('Cache-Control', 'no-store').status(result.status).json({ id: result.id })
+  } catch (error) {
+    if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
+    next(error)
+  }
 })
 
 router.get('/reports/delivery/:id', async (req, res, next) => {
@@ -346,6 +366,7 @@ router.get('/reports/delivery/:id', async (req, res, next) => {
     const report = await prisma.cozonacDispatch.findUnique({ where: { id: req.params.id } })
     const snapshot = report?.snapshot as unknown as DeliverySheetSnapshot | undefined
     if (!report || snapshot?.type !== 'delivery-sheet') return res.status(404).json({ error: 'Fișa de livrare nu a fost găsită.' })
+    if (snapshot.freeOnly) return renderFreeSheet(res, report.locationName, snapshot.freeItems, report.createdAt, report.id)
     renderDeliveryDocument(res, report, snapshot)
   } catch (error) { next(error) }
 })

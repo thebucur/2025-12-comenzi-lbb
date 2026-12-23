@@ -7,6 +7,7 @@ import { cozonacLocations, cozonacUser } from './cozonac-fixtures'
 
 const at = new Date('2026-12-24T11:00:00Z')
 const pickup = {
+  pickupDay: '2026-12-24', pickupTime: '11:30',
   locationId: 'shop', method: 'pickup', preparedAt: at as Date | null, sentAt: at as Date | null,
   sentFrom: 'lab' as string | null, deliveredAt: null as Date | null,
   dispatchId: 'batch' as string | null, printedAt: at as Date | null,
@@ -135,16 +136,39 @@ test('shipping does not imply preparation, and the laboratory can reverse shipme
   assert.ok(rows.get('localDraft')!.sentAt)
   assert.ok(rows.get('localDraft')!.preparedAt)
 
+  // The lab sends an unprepared order. Only the shop completes the customer handover.
+  const before = movements.length
+  const localStock = balances.get('shop')
+  const pending = { ...ship, requestId: 'lab-to-shop', pendingOnly: true }
+  assert.equal((await request('/dispatch', pending)).status, 200)
+  assert.equal(rows.get('draft')!.deliveredAt, null)
+  assert.ok(rows.get('draft')!.sentAt)
+  assert.equal(balances.get('lab'), 20)
+  assert.equal((await request('/dispatch', { ...pending, requestId: 'second-click' })).status, 409)
+  assert.equal((await request('/deliver', { id: 'draft' }, 'shop')).status, 200)
+  assert.ok(rows.get('draft')!.deliveredAt)
+  assert.equal(balances.get('shop'), localStock)
+  assert.equal(balances.get('lab'), 20)
+  assert.equal((await request('/unship', { ids: ['draft'], dispatchId: pending.requestId, deliveredAt: null })).status, 409)
+  assert.equal((await request('/dispatch', { ...pending, ids: ['labDelivered'], requestId: 'already-picked-up' })).status, 409)
+  assert.equal(movements.length, before + 1)
+
+  rows.get('courier')!.deliveredAt = null
+  assert.equal((await request('/dispatch', { ...pending, locationId: 'lab', ids: ['courier'], requestId: 'to-courier' })).status, 200)
+  assert.equal(balances.get('lab'), 14)
+  assert.equal((await request('/unship', { ids: ['courier'], dispatchId: 'to-courier', deliveredAt: null })).status, 200)
+  assert.equal(balances.get('lab'), 20)
+
   balances.set('lab', 3)
   balances.set('shop', 0)
   const free = { locationId: 'shop', requestId: 'free-lot', freeItems: [{ key: 'ncsr', quantity: 5 }] }
-  assert.equal((await request('/dispatch', { ...free, ids: ['draft'] })).status, 409)
+  assert.equal((await request('/dispatch', { ...free, ids: ['labPending'] })).status, 409)
   assert.equal((await request('/dispatch', { ...free, ids: [], confirmedDeficits: {} })).status, 409)
   assert.equal(balances.get('lab'), 3)
   assert.equal((await request('/dispatch', { ...free, ids: [], confirmedDeficits: { ncsr: -2 } })).status, 200)
   assert.equal(balances.get('lab'), -2)
   assert.equal(balances.get('shop'), 5)
-  assert.equal((await request('/dispatch', { ...ship, requestId: 'ordinary' })).status, 409)
+  assert.equal((await request('/dispatch', { ...ship, ids: ['labPending'], requestId: 'ordinary' })).status, 409)
   assert.deepEqual(movements.slice(-2).map(row => [row.locationId, row.kind, row.items[0].quantity]),
     [['lab', 'dispatch', 5], ['shop', 'receive', 5]])
 })

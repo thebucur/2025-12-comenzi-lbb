@@ -1,4 +1,4 @@
-import type { CozonacBalance, CozonacItem, CozonacOrder, CozonacProduct, FreeShipment } from './types'
+import type { CozonacBalance, CozonacItem, CozonacOrder, CozonacProduct } from './types'
 
 type AssortmentTotal = CozonacProduct & { total: number; remaining: number }
 
@@ -50,10 +50,8 @@ export const cozonacOrderHour = (time: string) => time.slice(0, 2)
 
 export const isLabPickup = (order: CozonacOrder) => order.locationId === 'lab' && order.method === 'pickup'
 
-export const canPrepare = (order: CozonacOrder) => !order.sentAt && !(order.locationId === 'lab' && order.deliveredAt)
-
 // A later shipment can replenish a shop without adding production demand.
-const needsStock = (order: CozonacOrder) => !order.deliveredAt && !order.sentAt
+export const needsStock = (order: CozonacOrder) => !order.deliveredAt && !order.sentAt
 
 export function cozonacHourLabel(hour: string) {
   if (!hour) return 'Fără oră'
@@ -169,7 +167,7 @@ export type LocationSchedule = {
   name: string
   id: string
   shifts: { group: Group; label: string }[]
-  stages: Record<'done' | 'ready' | 'todo', CozonacOrder[]>
+  stages: Record<'done' | 'todo', CozonacOrder[]>
 }
 
 export function dispatchSchedule(orders: CozonacOrder[], locationId: string, today: string) {
@@ -192,10 +190,10 @@ export function dispatchSchedule(orders: CozonacOrder[], locationId: string, tod
       for (const [key, rows] of byLocation) {
         const { locationId, locationName } = rows[0]
         const schedule: LocationSchedule = schedulesByLocation.get(locationId) ?? {
-          id: locationId, name: locationName, shifts: [], stages: { done: [], ready: [], todo: [] },
+          id: locationId, name: locationName, shifts: [], stages: { done: [], todo: [] },
         }
         for (const order of rows) {
-          const stage = order.sentAt || order.deliveredAt ? 'done' : order.preparedAt ? 'ready' : 'todo'
+          const stage = needsStock(order) ? 'todo' : 'done'
           schedule.stages[stage].push(order)
         }
         const batches = Math.ceil(rows.length / MAX_DISPATCH_ORDERS)
@@ -226,19 +224,4 @@ export function dispatchSchedule(orders: CozonacOrder[], locationId: string, tod
     return { day, hours: visible, sites, orderCount: orders.length, total: quantity(orders), remaining: quantity(orders.filter(needsStock)) }
   }).filter(day => day.hours.length)
   return { groups, hoursByDay }
-}
-
-export function deliveryDraft(selected: Record<string, string>, pending: FreeShipment[]) {
-  const draft = new Map<string, { ids: string[]; freeShipmentIds: string[] }>()
-  function destination(locationId: string) {
-    const group = draft.get(locationId) ?? { ids: [], freeShipmentIds: [] }
-    draft.set(locationId, group)
-    return group
-  }
-  for (const [id, locationId] of Object.entries(selected)) destination(locationId).ids.push(id)
-  const freeOnly = draft.size === 0
-  for (const { id, locationId } of pending) {
-    if (freeOnly || draft.has(locationId)) destination(locationId).freeShipmentIds.push(id)
-  }
-  return draft
 }

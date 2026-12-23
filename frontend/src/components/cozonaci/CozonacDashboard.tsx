@@ -4,14 +4,14 @@ import api, { orderEditAuthorization } from '../../services/api'
 import { formatBucharestDate, getTodayString } from '../../utils/date'
 import CozonacAdminPanel, { ShippingStatus } from './CozonacAdminPanel'
 import CozonacOrderForm, { CozonacOrderEditor } from './CozonacOrderForm'
-import { CancelOrderButton, ConfirmCorrection, FreeHistory, HandoverButton, StockAlerts } from './CozonacCorrections'
+import { CancelOrderButton, ConfirmCorrection, FreeHistory, HandoverButton, LabOrderActions, StockAlerts } from './CozonacCorrections'
 import CozonacPrint from './CozonacPrint'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
 import ProtocolBadge from './ProtocolBadge'
-import { changeHandover, cozonacError, useCozonacBootstrap, useOrderSearch, useStockRequest } from './cozonacApi'
+import { changeHandover, cozonacError, useCozonacBootstrap, useLabHandover, useOrderSearch, useStockRequest } from './cozonacApi'
 import QuickProtocolOrders from './QuickProtocolOrders'
-import { groupCozonacSchedule, isLabPickup, shiftDay, type CozonacScheduleHour } from './schedule'
+import { groupCozonacSchedule, isLabPickup, MAX_DISPATCH_ORDERS, needsStock, shiftDay, type CozonacScheduleHour } from './schedule'
 import type { CozonacBootstrap, CozonacCake, CozonacOrder, CozonacRole } from './types'
 
 const primaryButton = 'btn-active min-h-11 rounded-xl px-5 py-3 text-sm font-bold disabled:opacity-50'
@@ -247,7 +247,7 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
   const identityId = `cozonac-${searchResult ? 'result' : 'order'}-${order.id}`
 
   async function toggleHandover() {
-    if (!(storePickup || laboratory) || working || handingOffHour) return
+    if (!storePickup || working || handingOffHour) return
     setError('')
     setWorking(true)
     try {
@@ -315,11 +315,9 @@ function OrderCard({ order, role, ownLocationId, refresh, handingOffHour = false
             <button type="button" aria-pressed={!!order.protocol} disabled={savingProtocol} className={secondaryButton} onClick={() => void changeProtocol(!order.protocol)}>
               {savingProtocol ? 'Se actualizează…' : order.protocol ? 'Elimină marcajul Protocol' : 'Marchează ca Protocol'}
             </button>
-            <HandoverButton order={order} disabled={working || handingOffHour} describedBy={identityId}
-              onClick={() => void toggleHandover()} />
+            <LabOrderActions order={order} disabled={handingOffHour} describedBy={identityId} refresh={refresh} />
           </div>
         )}
-        {laboratory && error && <p className="font-semibold text-red-800" role="alert">{error}</p>}
         {protocolError && <p className="font-semibold text-red-800" role="alert">{protocolError}</p>}
       </div>
     </details>
@@ -383,15 +381,19 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
   const [error, setError] = useState('')
   const pickups = hour.orders.filter(order => order.method === 'pickup' &&
     (role === 'LABORATORY' || (role === 'STORE' && order.locationId === ownLocationId)))
-  const pending = pickups.filter(order => !order.deliveredAt)
+  const handover = useLabHandover()
+  const pending = pickups.filter(order => role === 'LABORATORY' ? needsStock(order) : !order.deliveredAt)
+  const useBatches = role === 'LABORATORY' && pending.length > MAX_DISPATCH_ORDERS
   const allDelivered = pickups.length > 0 && !pending.length
 
   async function deliverHour() {
-    if (!pending.length || handingOff) return
+    if (!pending.length || handingOff || useBatches) return
+    if (role === 'LABORATORY' && !window.confirm(`Predai toate cele ${pending.length} comenzi pentru ${pending[0].locationName} · ${hour.label}?`)) return
     setError('')
     setHandingOff(true)
     try {
-      await api.post('/cozonaci/deliver-batch', { ids: pending.map(order => order.id) }, orderEditAuthorization())
+      if (role === 'LABORATORY') await handover(pending)
+      else await api.post('/cozonaci/deliver-batch', { ids: pending.map(order => order.id) }, orderEditAuthorization())
     } catch (reason) {
       setError(cozonacError(reason, 'Nu am putut preda toate comenzile. Încearcă din nou.'))
     } finally {
@@ -406,7 +408,9 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
     <summary className="cursor-pointer rounded-xl p-2.5 text-purple-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-700 sm:p-3">
       <span className="ml-1 inline-flex min-w-0 max-w-[calc(100%-1.75rem)] flex-wrap items-center gap-1.5 align-middle sm:gap-x-3">
         <strong className="tabular-nums">{hour.label}</strong>
-        {allDelivered && <span className="rounded-full bg-green-50 px-3 py-1 text-sm font-bold text-green-900">✓ Toate ridicările predate</span>}
+        {allDelivered && <span className="rounded-full bg-green-50 px-3 py-1 text-sm font-bold text-green-900">
+          {role === 'LABORATORY' ? '✓ Ridicări trimise sau predate' : '✓ Toate ridicările predate'}
+        </span>}
         {hour.assortments.map(assortment => (
           <span key={assortment.key} className="min-w-0 break-words rounded-full bg-purple-100 px-2 py-1 text-xs font-bold sm:px-3 sm:text-sm">
             {assortment.total} × {assortment.name}
@@ -424,7 +428,8 @@ function HourDetails({ hour, role, ownLocationId, refresh }: {
       </div>}
       {pickups.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-1">
-          {pending.length > 0 && <button type="button" className={primaryButton}
+          {useBatches && <p>Folosește loturile din „Pregătire și expediere” pentru mai mult de {MAX_DISPATCH_ORDERS} de comenzi.</p>}
+          {pending.length > 0 && !useBatches && <button type="button" className={primaryButton}
             disabled={handingOff} onClick={() => void deliverHour()}>
             {handingOff ? 'Se predau…' : 'Predă toate'}{role === 'LABORATORY' && ` · ${pending[0].locationName} (${pending.length})`}
           </button>}
@@ -671,7 +676,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
               </div>}
               {central && (laboratory || !searching) && !invalidRange && <div>
                 <h2 className="text-xl font-bold">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</h2>
-                {!showDaily && <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat</p>}
+                {!showDaily && <p className="text-sm text-secondary/80">{remaining} de pregătit</p>}
                 <p className="text-xs font-semibold text-secondary/80">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</p>
               </div>}
               {store && <div>

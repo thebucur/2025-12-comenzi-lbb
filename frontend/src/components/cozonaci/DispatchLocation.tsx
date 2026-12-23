@@ -4,7 +4,6 @@ import type { CozonacOrder } from './types'
 
 const stages = [
   { key: 'todo', label: 'De pregătit', color: 'bg-slate-100 text-slate-900' },
-  { key: 'ready', label: 'De trimis', color: 'bg-amber-100 text-amber-950' },
   { key: 'done', label: 'Trimise / Predate', color: 'bg-emerald-100 text-emerald-950' },
 ] as const
 
@@ -18,8 +17,8 @@ type Props = {
 
 export default function DispatchLocation({ site, hue, summary, renderOrder, renderBatches }: Props) {
   const [open, setOpen] = useState(false)
-  const [expanded, setExpanded] = useState({ todo: true, ready: true, done: false })
-  const pending = [...site.stages.todo, ...site.stages.ready]
+  const [expanded, setExpanded] = useState({ todo: true, done: false })
+  const pending = site.stages.todo
   const pickups = pending.filter(isLabPickup).length
   const shipments = pending.length - pickups
 

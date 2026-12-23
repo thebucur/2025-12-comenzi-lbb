@@ -49,7 +49,7 @@ async function dashboard(t, role, query = '', fixture = {}) {
     requests.push({ path: url.pathname, method: req.method(), params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
     const response = fixture.respond?.(requests.at(-1))
     if (response) return route.fulfill({ json: response })
-    if (url.pathname.endsWith('/dispatch-summary')) {
+    if (url.pathname.endsWith('/dispatch-summary') || url.pathname.endsWith('/reports/delivery/preview')) {
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF',
         headers: { 'x-report-version': 'preview-' + url.searchParams.get('scope'), 'access-control-expose-headers': 'X-Report-Version' } })
     }
@@ -253,6 +253,97 @@ test('free shipment above the days warns for each deficit and can be confirmed',
   assert.deepEqual(body, { locationId: 'shop', ids: [], freeItems: [{ ...ncsr, quantity: 5 }], confirmedDeficits: { ncsr: -2 } })
 })
 
+test('free sheets edit product rows per shop, preview and save without changing stock or orders', async t => {
+  const nut = { key: 'nuca', name: 'Nucă', size: 'large' }
+  const lot = { id: 'existing', locationId: 'shop', items: [{ ...nut, quantity: 3 }] }
+  let saved = false
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    context: { viewport: { width: 360, height: 800 } },
+    bootstrap: data => ({ ...data, locations: [...data.locations, { id: 'south', name: 'SUD' }],
+      freeShipments: saved ? [] : [lot] }),
+    respond: ({ path }) => {
+      if (path.endsWith('/reports/delivery')) {
+        saved = true
+        return { id: 'sheet-1' }
+      }
+    },
+  })
+  const sheet = page.locator('details').filter({ has: page.locator(':scope > summary', { hasText: 'Fișă de livrare' }) })
+  const click = name => sheet.getByRole('button', { name, exact: true }).click()
+  await sheet.locator('summary').click()
+  const destination = sheet.getByLabel('Destinație')
+  await destination.selectOption('shop')
+  await sheet.getByText('3 buc.', { exact: true }).first().waitFor()
+  await click('Editează Nucă')
+  await sheet.getByRole('spinbutton').fill('7')
+  await click('Scade cantitatea')
+  await click('Salvează rândul')
+  await click('+ Adaugă produs')
+  await sheet.getByRole('combobox', { name: 'Sortiment', exact: true }).selectOption('manual')
+  await sheet.getByLabel('Denumire sortiment').fill('Măr')
+  await sheet.getByLabel('Mărime').selectOption('small')
+  await click('Crește cantitatea')
+  await click('Adaugă')
+  await sheet.getByText('8 buc.', { exact: true }).waitFor()
+  await destination.selectOption('south')
+  await sheet.getByText('0 buc.', { exact: true }).waitFor()
+  await click('+ Adaugă produs')
+  await sheet.getByRole('combobox', { name: 'Sortiment', exact: true }).selectOption('nuca')
+  await click('Adaugă')
+  await click('Elimină Nucă')
+  assert.equal(await sheet.getByRole('button', { name: 'Generează fișa' }).isDisabled(), true)
+  await destination.selectOption('shop')
+  await sheet.getByText('8 buc.', { exact: true }).waitFor()
+  assert.ok(requests.every(req => req.method === 'GET'))
+  const [preview] = await Promise.all([page.waitForEvent('popup'), click('Vezi PDF')])
+  await preview.close()
+  await click('Generează fișa')
+  const dialog = page.getByRole('dialog')
+  assert.match(await dialog.innerText(), /NORD · 8 buc/)
+  assert.equal(saved, false)
+  await dialog.getByText('Confirmă generarea').click()
+  await sheet.getByText('Descarcă fișa').waitFor()
+  await sheet.getByText('0 buc.', { exact: true }).waitFor()
+  const writes = requests.filter(req => req.method !== 'GET')
+  assert.deepEqual(writes.map(r => r.path.split('/cozonaci/')[1]), ['reports/delivery/preview', 'reports/delivery'])
+  assert.deepEqual(writes[1].body, writes[0].body)
+  const { requestId, ...payload } = writes[1].body
+  assert.ok(requestId)
+  assert.deepEqual(payload, { locationId: 'shop', freeShipmentIds: ['existing'], freeItems: [
+    { ...nut, quantity: 6 }, { key: 'custom:small:mar', name: 'Măr', size: 'small', quantity: 2 },
+  ] })
+})
+
+test('a saved free sheet warns when lots change and merges duplicate products before submission', async t => {
+  const nut = { key: 'nuca', name: 'Nucă', size: 'large' }
+  const lots = [{ id: 'one', locationId: 'shop', items: [{ ...nut, quantity: 3 }] }]
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    bootstrap: data => ({ ...data, freeShipments: lots }),
+  })
+  const sheet = page.locator('details').filter({ has: page.locator(':scope > summary', { hasText: 'Fișă de livrare' }) })
+  async function open() {
+    await sheet.locator('summary').click()
+    await sheet.getByLabel('Destinație').selectOption('shop')
+  }
+  await open()
+  await sheet.getByText('+ Adaugă produs').click()
+  await sheet.getByRole('combobox', { name: 'Sortiment', exact: true }).selectOption('nuca')
+  await sheet.getByRole('button', { name: 'Adaugă', exact: true }).click()
+  await sheet.getByText('4 buc.', { exact: true }).first().waitFor()
+  assert.equal(await sheet.getByRole('button', { name: 'Editează Nucă' }).count(), 1)
+  lots.push({ id: 'two', locationId: 'shop', items: [{ ...nut, quantity: 5 }] })
+  await page.reload()
+  await page.evaluate(() => { window.userRole = 'LABORATORY'; window.locationId = 'lab' })
+  await page.addScriptTag({ content: bundle })
+  await open()
+  await sheet.getByRole('alert').waitFor()
+  assert.equal(await sheet.getByRole('button', { name: 'Generează fișa' }).isDisabled(), true)
+  await sheet.getByText('Păstrează lista mea').click()
+  await sheet.getByText('4 buc.', { exact: true }).first().waitFor()
+  assert.equal(await sheet.getByRole('button', { name: 'Generează fișa' }).isEnabled(), true)
+  assert.ok(requests.every(req => req.method === 'GET'))
+})
+
 test('dispatch summaries open a PDF and print the previewed selection without shipping or marking orders', async t => {
   const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
     time: new Date('2026-12-22T09:00:00Z'), context: { viewport: { width: 360, height: 720 } },
@@ -401,12 +492,14 @@ test('lab uses the regular session for production and groups handovers by pickup
   await page.locator('#cozonac-dispatch').getByRole('button', { name: 'Pe ore' }).click()
   await page.locator('#cozonac-dispatch').getByText('10:00–11:00').click()
   const pickup = page.locator('#cozonac-dispatch [role=group]').filter({ hasText: /Ridicare din laborator/i }).last()
-  assert.equal(await pickup.getByRole('checkbox').count(), 1)
+  assert.equal(await pickup.getByRole('checkbox').count(), 0)
   await pickup.getByRole('button').first().click()
-  assert.doesNotMatch(await pickup.textContent(), /Trimite|Alocă|Adaugă în fișă/)
-  await pickup.getByRole('button').first().click()
-  await Promise.all([page.waitForRequest(req => req.url().includes('bootstrap')), pickup.getByRole('checkbox').click()])
-  assert.deepEqual(requests.find(req => req.path.endsWith('/prepared'))?.body, { ids: ['0'], prepared: true })
+  assert.doesNotMatch(await pickup.innerText(), /Trimite|Alocă|Adaugă în fișă/)
+  await Promise.all([
+    page.waitForRequest(req => req.url().includes('bootstrap')),
+    pickup.getByRole('button', { name: 'Predă', exact: true }).click(),
+  ])
+  assert.deepEqual(requests.find(req => req.path.endsWith('/deliver'))?.body, { id: '0', labPickupOnly: true })
   await page.getByText('Detalii comenzi').click()
   const schedule = page.locator('#cozonac-schedule-details')
   await schedule.locator('summary').first().click()
@@ -415,16 +508,18 @@ test('lab uses the regular session for production and groups handovers by pickup
   const done = schedule.locator('summary').filter({ hasText: 'Client 3' })
   assert.match(await done.textContent(), /Predată/)
   assert.doesNotMatch(await done.textContent(), /de trimis|De pregătit/)
+  page.once('dialog', dialog => dialog.accept())
   await Promise.all([
     page.waitForRequest(req => req.url().includes('bootstrap')),
     schedule.getByRole('button', { name: /Predă toate.*LABORATOR/ }).click(),
   ])
-  assert.deepEqual(requests.find(req => req.path.endsWith('/deliver-batch'))?.body, { ids: ['0'] })
+  assert.deepEqual(requests.filter(req => req.path.endsWith('/deliver')).map(req => req.body),
+    [{ id: '0', labPickupOnly: true }, { id: '0', labPickupOnly: true }])
   assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
 })
 
 test('location groups use saved state, keep closed counts current and move orders only on success', async t => {
-  const state = { preparedAt: null, sentAt: null }
+  const state = { preparedAt: null, sentAt: null, sentFrom: 'lab', dispatchId: 'trip' }
   const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
     bootstrap: data => ({ ...data, orders: [
       { ...data.orders[2], ...state },
@@ -432,8 +527,7 @@ test('location groups use saved state, keep closed counts current and move order
       { ...data.orders[2], number: 5, id: 'sent', preparedAt: 'ready', sentAt: 'sent' },
       { ...data.orders[2], number: 6, id: 'delivered', preparedAt: 'ready', deliveredAt: 'delivered' },
     ] }),
-    respond: ({ path, body }) => {
-      if (path.endsWith('/prepared')) state.preparedAt = body.prepared ? 'ready' : null
+    respond: ({ path }) => {
       if (path.endsWith('/dispatch')) state.sentAt = 'sent'
       if (path.endsWith('/unship')) state.sentAt = null
     },
@@ -444,39 +538,39 @@ test('location groups use saved state, keep closed counts current and move order
   const group = name => panel.getByRole('group', { name, exact: true })
   const header = (name, count, expanded) => group(name).getByRole('button', { name: new RegExp(name + '.*' + count), expanded })
   const row = name => group(name).getByRole('group', { name: 'Comanda #3C' })
-  const todo = 'De pregătit', ready = 'De trimis', done = 'Trimise / Predate'
-  await header(todo, 1, true).waitFor()
+  const todo = 'De pregătit', done = 'Trimise / Predate'
+  await header(todo, 2, true).waitFor()
   await header(done, 2, false).waitFor()
-  await group(ready).getByText('#4C', { exact: true }).waitFor()
-  await header(ready, 1, true).click()
+  await group(todo).getByText('Pregătită', { exact: true }).waitFor()
+  assert.equal(await panel.getByText('De trimis', { exact: true }).count(), 0)
+  assert.equal(await panel.getByRole('checkbox').count(), 0)
   assert.ok(requests.every(req => req.method === 'GET'))
 
-  const prepare = name => row(name).getByRole('checkbox', { name: 'Pregătit' }).click()
-  await page.route('**/cozonaci/prepared', route => route.fulfill({ status: 409, json: { error: 'Salvare refuzată' } }), { times: 1 })
-  await prepare(todo)
+  const handover = row(todo).getByRole('button', { name: 'Predă', exact: true })
+  await page.route('**/cozonaci/dispatch', route => route.fulfill({ status: 409, json: { error: 'Salvare refuzată' } }), { times: 1 })
+  await handover.click()
   await row(todo).getByText('Salvare refuzată').waitFor()
-  await header(ready, 1, false).waitFor()
-  await prepare(todo)
-  await header(ready, 2, false).click()
-  await header(todo, 0, true).waitFor()
-  await prepare(ready)
-  await row(todo).waitFor()
-  await prepare(todo)
-  await row(ready).getByRole('checkbox', { name: 'Trimisă' }).click()
+  await header(done, 2, false).waitFor()
+  await handover.click()
   await header(done, 3, false).click()
+  await header(todo, 1, true).waitFor()
   await panel.getByRole('button', { name: /NORD.*1 de expediat/, expanded: true }).waitFor()
-  await group(done).getByText('#5C', { exact: true }).waitFor()
-  await group(done).getByText('#6C', { exact: true }).waitFor()
-  page.once('dialog', dialog => dialog.accept())
-  await row(done).getByRole('checkbox', { name: 'Trimisă', checked: true }).click()
-  await row(ready).waitFor()
+  await row(done).getByText('Trimisă', { exact: true }).waitFor()
+  assert.equal(await row(done).getByRole('button', { name: 'Predă', exact: true }).count(), 0)
+  await row(done).getByRole('button', { name: 'Retrage trimiterea' }).click()
+  const confirmation = page.getByRole('dialog')
+  assert.match(await confirmation.innerText(), /revin în laborator/)
+  assert.equal(requests.some(req => req.path.endsWith('/unship')), false)
+  await confirmation.getByRole('button', { name: 'Confirmă' }).click()
+  await row(todo).waitFor()
   await header(done, 2, true).waitFor()
   await panel.getByRole('button', { name: /NORD.*2 de expediat/, expanded: true }).click()
-  assert.equal(await row(ready).isVisible(), false)
-  assert.deepEqual(requests.find(req => req.path.endsWith('/unship')).body, { ids: ['2'] })
+  assert.equal(await row(todo).isVisible(), false)
+  assert.deepEqual(requests.find(req => req.path.endsWith('/unship')).body, { ids: ['2'], dispatchId: 'trip', deliveredAt: null })
+  assert.ok(!requests.some(req => req.path.endsWith('/deliver') || req.path.endsWith('/prepared')))
 })
 
-test('laboratory can ship one handed-over order and undo only its handover', async t => {
+test('search dispatches to the shop and keeps customer handover separate', async t => {
   const state = { deliveredAt: null, sentAt: null }
   const at = '2026-12-24T10:00:00.000Z'
   const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
@@ -499,26 +593,69 @@ test('laboratory can ship one handed-over order and undo only its handover', asy
   const panel = page.locator('#cozonac-dispatch')
   await panel.getByRole('button', { name: /^NORD/ }).click()
   const row = panel.getByRole('group', { name: 'Comanda #3C', exact: true })
-  const deliver = row.getByRole('button', { name: 'Predă', exact: true })
-  const undo = row.getByRole('button', { name: 'Anulează predarea' })
-  const shipped = row.getByRole('checkbox', { name: 'Trimisă' })
-  await deliver.click()
+  await result.click()
+  await page.locator('#cozonac-search-results').getByRole('button', { name: 'Predă', exact: true }).click()
   await panel.getByRole('button', { name: /Trimise . Predate.*1/, expanded: false }).click()
-  await undo.waitFor()
-  await result.getByText('Predată', { exact: true }).waitFor()
-  assert.equal(await shipped.isChecked(), false)
-  await shipped.click()
-  await row.getByRole('checkbox', { name: 'Trimisă', checked: true }).waitFor()
-  await row.getByText('Predată', { exact: true }).waitFor()
-  await undo.click()
-  await deliver.waitFor()
-  await result.getByText('Predată', { exact: true }).waitFor({ state: 'detached' })
+  await row.getByText('Trimisă', { exact: true }).waitFor()
   await result.getByText('Trimisă', { exact: true }).waitFor()
-  assert.equal(await shipped.isChecked(), true)
-  assert.equal(await row.getByText('Predată', { exact: true }).count(), 0)
-  assert.deepEqual(requests.find(req => req.path.endsWith('/dispatch')).body.ids, ['2'])
-  assert.deepEqual(requests.find(req => req.path.endsWith('/undeliver')).body, { id: '2', deliveredAt: at })
-  assert.ok(!requests.some(req => req.path.endsWith('/unship')))
+  assert.equal(await result.getByText('Predată', { exact: true }).count(), 0)
+  assert.equal(state.deliveredAt, null)
+  const { requestId, ...body } = requests.find(req => req.path.endsWith('/dispatch')).body
+  assert.ok(requestId)
+  assert.deepEqual(body, { ids: ['2'], locationId: 'shop', freeItems: [], pendingOnly: true })
+  assert.ok(!requests.some(req => req.path.endsWith('/deliver')))
+})
+
+test('direct counter pickup and courier use distinct operations, undo restores direct pickup', async t => {
+  const states = [{ deliveredAt: null }, { sentAt: null }]
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    bootstrap: data => ({ ...data, orders: data.orders.slice(0, 2).map((order, i) => ({ ...order, ...states[i] })) }),
+    respond: ({ path }) => {
+      if (path.endsWith('/deliver')) states[0].deliveredAt = 'at'
+      if (path.endsWith('/dispatch')) states[1].sentAt = 'at'
+      if (path.endsWith('/undeliver')) states[0].deliveredAt = null
+    },
+  })
+  const panel = page.locator('#dispatch-days')
+  await panel.getByRole('button', { name: /^LABORATOR/ }).click()
+  const row = number => panel.getByRole('group', { name: 'Comanda #' + number + 'C' })
+  const deliver = number => row(number).getByRole('button', { name: 'Predă', exact: true }).click()
+  await deliver(1)
+  await panel.getByRole('button', { name: /Trimise . Predate.*1/, expanded: false }).waitFor()
+  await deliver(2)
+  await panel.getByRole('button', { name: /Trimise . Predate.*2/, expanded: false }).click()
+  await row(1).getByText('Predată', { exact: true }).waitFor()
+  await row(2).getByText('Trimisă', { exact: true }).waitFor()
+  await row(1).getByRole('button', { name: 'Anulează predarea' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Confirmă' }).click()
+  await row(1).getByRole('button', { name: 'Predă', exact: true }).waitFor()
+  assert.deepEqual(requests.filter(r => r.method === 'POST').map(r => r.path.split('/').pop()), ['deliver', 'dispatch', 'undeliver'])
+  assert.deepEqual(requests.find(r => r.path.endsWith('/dispatch')).body.ids, ['1'])
+  assert.deepEqual(requests.find(r => r.path.endsWith('/undeliver')).body, { id: '0', deliveredAt: 'at' })
+})
+
+test('a laboratory batch confirms only pending shop orders, including previously prepared ones', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    bootstrap: data => ({ ...data, orders: [
+      data.orders[2],
+      { ...data.orders[2], number: 4, id: 'ready', preparedAt: 'at' },
+      { ...data.orders[2], number: 5, id: 'sent', sentAt: 'at' },
+      { ...data.orders[2], number: 6, id: 'picked-up', deliveredAt: 'at' },
+    ] }),
+  })
+  const days = page.locator('#dispatch-days')
+  await days.getByRole('button', { name: /^NORD/ }).click()
+  await days.getByText('Acțiuni pe loturi orare').click()
+  await days.getByRole('button', { name: /08:00|10:00/ }).click()
+  const send = days.getByRole('button', { name: 'Predă lotul · 2' })
+  page.once('dialog', dialog => dialog.dismiss())
+  await send.click()
+  assert.ok(requests.every(req => req.method === 'GET'))
+  page.once('dialog', dialog => dialog.accept())
+  await Promise.all([page.waitForRequest(req => req.url().endsWith('/dispatch')), send.click()])
+  const { requestId, ...body } = requests.find(req => req.path.endsWith('/dispatch')).body
+  assert.ok(requestId)
+  assert.deepEqual(body, { ids: ['2', 'ready'], locationId: 'shop', freeItems: [], pendingOnly: true })
 })
 
 test('store history labels only protocol orders before expanding them', async t => {

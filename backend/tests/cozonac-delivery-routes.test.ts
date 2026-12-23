@@ -101,6 +101,8 @@ test('batch handover authorizes and validates every order before updating the se
   assert.equal((await request({ ids: ['first'] }, 'admin')).status, 403)
   assert.equal((await request({ id: 'first' }, 'admin', '/deliver')).status, 403)
   assert.equal((await request({ id: 'first' }, 'unassigned', '/deliver')).status, 403)
+  assert.equal((await request({ id: 'unsent', labPickupOnly: true }, 'laboratory', '/deliver')).status, 409)
+  assert.equal((await request({ ids: ['unsentCourier'], labPickupOnly: true }, 'laboratory')).status, 409)
   assert.deepEqual(foreign.json(), missing.json())
   for (const id of ['otherDay', 'otherHour']) {
     assert.equal((await request({ ids: ['first', id] })).status, 409)
@@ -134,7 +136,7 @@ test('batch handover authorizes and validates every order before updating the se
   assert.equal(rows.get('direct')!.deliveredAt, null)
   assert.deepEqual(stock.get('lab'), { quantity: 1, soldSinceSet: 0 })
   stock.set('lab', { quantity: 8, soldSinceSet: 0 })
-  const direct = await request({ id: 'direct' }, 'laboratory', '/deliver')
+  const direct = await request({ id: 'direct', labPickupOnly: true }, 'laboratory', '/deliver')
   assert.equal(direct.status, 200)
   assert.ok(direct.json().deliveredAt)
   assert.equal(direct.json().sentAt, null)

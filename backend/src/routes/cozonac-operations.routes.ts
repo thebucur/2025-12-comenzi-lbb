@@ -195,6 +195,12 @@ function dispatchHandler(type: DispatchType) {
         throw new CozonacOperationError(409, 'Toate comenzile selectate trebuie să aibă aceeași destinație.')
       }
       if (orders.some(order => order.sentAt)) throw new CozonacOperationError(409, 'Cel puțin o comandă selectată a fost deja trimisă.')
+      if (req.body.pendingOnly === true && orders.some(order => order.deliveredAt)) {
+        throw new CozonacOperationError(409, 'O comandă a fost deja predată. Verifică lista actualizată.')
+      }
+      if (req.body.pendingOnly === false && orders.some(order => !order.deliveredAt)) {
+        throw new CozonacOperationError(409, 'Predarea a fost anulată. Verifică lista actualizată.')
+      }
       if (labPickup && orders.some(order => !order.deliveredAt)) {
         throw new CozonacOperationError(400, 'O ridicare din laborator poate fi marcată ca trimisă numai după predare.')
       }
@@ -247,6 +253,10 @@ router.post('/unship', operation(async (req, actor) => {
     const orders = await findOrders(tx, ids)
     const sentOrders = orders.filter(order => order.sentAt)
     if (!sentOrders.length) return { orders }
+    if (req.body.dispatchId !== undefined && sentOrders.some(order =>
+      order.dispatchId !== req.body.dispatchId || (order.deliveredAt?.toISOString() ?? null) !== req.body.deliveredAt)) {
+      throw new CozonacOperationError(409, 'Expedierea sau predarea s-a schimbat. Verifică din nou comanda.')
+    }
 
     const changes = new Map<StockChange, Map<string, CozonacItem[]>>()
     const adjust = (kind: StockChange, locationId: string, items: CozonacItem[]) => {
@@ -290,7 +300,7 @@ function handoverScope(actor: Actor) {
   return isLaboratory(actor) ? {} : { locationId: actor.locationId!, method: 'pickup' }
 }
 
-async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor: Actor) {
+async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor: Actor, labPickupOnly = false) {
   const scope = handoverScope(actor)
   const where = { ...scope, id: { in: ids }, cancelledAt: null }
   const query = { where, orderBy: { number: 'asc' } } as const
@@ -300,6 +310,9 @@ async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor:
   }
 
   const [first] = orders
+  if (labPickupOnly && (first.locationId !== COZONAC_LAB.id || first.method !== 'pickup')) {
+    throw new CozonacOperationError(409, 'Comanda nu mai este pentru ridicare din laborator. Verifică destinația.')
+  }
   const hour = first.pickupTime.slice(0, 2)
   if (orders.some(order => order.locationId !== first.locationId || order.method !== first.method
     || order.pickupDay !== first.pickupDay || order.pickupTime.slice(0, 2) !== hour)) {
@@ -325,7 +338,7 @@ async function deliverOrders(tx: Prisma.TransactionClient, ids: string[], actor:
 
 router.post('/deliver', operation(async (req, actor) => {
   const id = readIdentifier(req.body?.id, 'ID-ul comenzii')
-  const [order] = await transaction(tx => deliverOrders(tx, [id], actor))
+  const [order] = await transaction(tx => deliverOrders(tx, [id], actor, req.body.labPickupOnly === true))
   return order
 }))
 
@@ -350,7 +363,7 @@ router.post('/undeliver', operation(async (req, actor) => {
 
 router.post('/deliver-batch', operation(async (req, actor) => {
   const ids = readOrderIds(req.body?.ids, { limit: MAX_ORDERS_PER_HANDOVER })
-  return { orders: await transaction(tx => deliverOrders(tx, ids, actor)) }
+  return { orders: await transaction(tx => deliverOrders(tx, ids, actor, req.body.labPickupOnly === true)) }
 }))
 
 router.post('/stock', operation(async (req, actor) => {
