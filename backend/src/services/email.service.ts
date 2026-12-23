@@ -104,7 +104,7 @@ export async function getConfiguredRecipientEmail(): Promise<string> {
 }
 
 export async function sendPrintEmail(recipientEmail: string, pdfBuffer: Buffer, filename: string,
-  subject: string, body: string, ccEmail?: string): Promise<void> {
+  subject: string, body: string, ccEmail?: string) {
   const from = process.env.GMAIL_SENDER
   if (!from) {
     throw new Error('Setează GMAIL_SENDER în .env (adresa Gmail de pe care trimiți)')
@@ -121,12 +121,12 @@ export async function sendPrintEmail(recipientEmail: string, pdfBuffer: Buffer, 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       console.log(`[Email] [Gmail API] Trimit ${subject} către ${recipientEmail}${attempt > 1 ? ` (încercare ${attempt})` : ''}...`)
-      await gmail.users.messages.send({
+      const response = await gmail.users.messages.send({
         userId: 'me',
         requestBody: { raw },
       })
       console.log(`[Email] [Gmail API] Trimis cu succes către ${recipientEmail} pentru ${subject}`)
-      return
+      return response.data.id
     } catch (err) {
       lastError = err
       const msg = err instanceof Error ? err.message : String(err)

@@ -12,6 +12,7 @@ import { changeHandover, openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacPrint from './CozonacPrint'
 import DispatchSummaryActions from './DispatchSummaryActions'
+import DispatchHourToggle from './DispatchHourToggle'
 import { CancelOrderButton, FreeHistory, HandoverButton } from './CozonacCorrections'
 import CozonacOverview from './CozonacOverview'
 import CozonacItems from './CozonacItems'
@@ -30,7 +31,7 @@ const shippingStages = [
   { key: 'ready', label: 'Pregătit', color: 'bg-orange-100 text-orange-900' },
   { key: 'pending', label: 'De trimis', color: 'bg-amber-100 text-amber-950' },
   { key: 'sent', label: 'Trimisă', color: 'bg-emerald-100 text-emerald-900' },
-  { key: 'printed', label: 'Trimis și printat', color: 'bg-emerald-100 text-emerald-950' },
+  { key: 'printed', label: 'Trimisă cu fișă', color: 'bg-emerald-100 text-emerald-950' },
 ] as const
 function stageKey(order: CozonacOrder) {
   if (order.sentAt) return order.printedAt ? 'printed' : 'sent'
@@ -308,6 +309,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
             className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-secondary/10 p-2 text-sm text-secondary">
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
               <strong id={`dispatch-order-${order.id}`}>{title(order.number)}</strong>
+              {order.sentToPrint && <span className={`${pill} bg-purple-100 text-purple-950`}>Printată</span>}
               <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
               <CozonacItems items={order.items} />
               {(!order.sentAt || order.printedAt) && <ShippingStatus order={order} />}
@@ -320,7 +322,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                   onChange={() => void action(() => setShipped({ ...group, orders: [order] }, !order.sentAt), undefined, group.id)} />
                 Trimisă
               </label>}
-              <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} />
+              <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} onPrinted={refresh} />
               {!admin && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
               {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
               {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
@@ -509,7 +511,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                     <h4 className="font-bold text-secondary">Centralizare pe zi</h4>
                     <p className="text-sm text-secondary/80">Toate locațiile, pe intervale orare</p>
                   </div>
-                  <DispatchSummaryActions selection={{ scope: 'day', day }} />
+                  <DispatchSummaryActions selection={{ scope: 'day', day }} onPrinted={refresh} />
                 </div>}
                 {open && (dispatchView === 'hours' ? hours.map(hour => {
                   const expanded = openHours.includes(hour.id)
@@ -518,20 +520,16 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                   const quantity = count(hour.totals)
                   return <div key={hour.id} className="rounded-xl border border-secondary/15 bg-white">
                     <div className="flex flex-col gap-1 px-3 pb-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:pb-0">
-                      <button type="button" aria-expanded={expanded} aria-controls={contentId}
-                        className="flex min-h-12 min-w-0 flex-1 flex-wrap items-center gap-2 rounded-lg py-2 text-left text-purple-950"
-                        onClick={() => setOpenHours(current => expanded ? current.filter(id => id !== hour.id) : [...current, hour.id])}>
-                        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className={`size-3 shrink-0 ${expanded ? 'rotate-90' : ''}`}><path d="m6 3 5 5-5 5" /></svg>
-                        <strong className="tabular-nums">{hour.label}</strong>
-                        <span className="max-w-full break-words rounded-full bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-950">{quantity} {quantity === 1 ? 'cozonac' : 'cozonaci'} · toate locațiile</span>
+                      <DispatchHourToggle expanded={expanded} contentId={contentId} label={hour.label}
+                        quantity={quantity} orderCount={hour.orderCount} items={hour.totals}
+                        onToggle={() => setOpenHours(current => expanded ? current.filter(id => id !== hour.id) : [...current, hour.id])}>
                         {shippingStages.filter(stage => statuses.has(stage.key)).map(stage => <span key={stage.key} className={`${pill} ${stage.color}`}>{stage.label}</span>)}
                         {hour.orders.some(order => order.deliveredAt) && <span className={`${pill} bg-emerald-100 text-emerald-900`}>Predate</span>}
-                        {!expanded && <span className="min-w-0 basis-full break-words pl-5 text-sm font-semibold">
+                        {!expanded && <span className="min-w-0 truncate text-xs font-semibold">
                           {[...new Set(hour.locations.map(group => group.locationName))].join(' · ')}
                         </span>}
-                        <span className="min-w-0 basis-full pl-5 text-sm font-medium text-secondary/80"><CozonacItems items={hour.totals} /></span>
-                      </button>
-                      <DispatchSummaryActions selection={{ scope: 'hour', day, hour: hour.key || 'none' }} />
+                      </DispatchHourToggle>
+                      <DispatchSummaryActions selection={{ scope: 'hour', day, hour: hour.key || 'none' }} onPrinted={refresh} />
                     </div>
                     <div hidden={!expanded} id={contentId} className="space-y-2 border-t border-secondary/10 p-2 sm:p-3">
                       {expanded && hour.locations.map(group => renderGroup(group, group.locationName))}
@@ -542,7 +540,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                   <section key={site.id} aria-label={site.name} className="space-y-2 rounded-xl border border-secondary/15 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h4 className="break-words font-bold text-secondary">{site.name}</h4>
-                      <DispatchSummaryActions selection={{ scope: 'location', day, locationId: site.id }} locationName={site.name} />
+                      <DispatchSummaryActions selection={{ scope: 'location', day, locationId: site.id }} locationName={site.name} onPrinted={refresh} />
                     </div>
                     <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-secondary/80">{site.pending.length
                       ? <><span>De trimis</span><CozonacItems items={sumItems(site.pending.flatMap(order => order.items))} /></>

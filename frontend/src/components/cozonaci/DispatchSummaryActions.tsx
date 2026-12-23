@@ -5,8 +5,8 @@ import { dateLabel } from './adminStyles'
 import CozonacPrint, { type DispatchSelection } from './CozonacPrint'
 import { cozonacHourLabel } from './schedule'
 
-export default function DispatchSummaryActions({ selection, locationName }: {
-  selection: DispatchSelection; locationName?: string
+export default function DispatchSummaryActions({ selection, locationName, onPrinted }: {
+  selection: DispatchSelection; locationName?: string; onPrinted: () => Promise<void>
 }) {
   const [opening, setOpening] = useState(false)
   const [version, setVersion] = useState<string>()
@@ -42,7 +42,7 @@ export default function DispatchSummaryActions({ selection, locationName }: {
       className="min-h-11 rounded-xl border border-purple-200 bg-white px-3 py-2 text-sm font-bold text-purple-900 disabled:opacity-50">
       {opening ? 'Se deschide…' : 'Vezi PDF'}
     </button>
-    <CozonacPrint admin={false} title={title} label="Printează" disabled={opening}
+    <CozonacPrint admin={false} title={title} label="Printează" disabled={opening} onPrinted={onPrinted}
       request={{ kind: 'dispatch-summary', ...selection, version }} />
     {error && <p role="alert" className="basis-full text-sm text-red-800">{error}</p>}
   </div>

@@ -289,6 +289,41 @@ test('dispatch summaries open a PDF and print the previewed selection without sh
   assert.equal(requests.filter(req => req.method !== 'GET').length, 3)
 })
 
+test('compact hour shows full counts and a separate assortment panel, then refreshes print receipts', async t => {
+  let mailed = false
+  const { page } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    context: { viewport: { width: 360, height: 720 } },
+    bootstrap: data => ({ ...data, orders: data.orders.map((order, i) => ({
+      ...order, sentToPrint: mailed && i === 2,
+      items: [...order.items, { key: 'custom:large:test', quantity: 6, name: 'Cozonac cu scorțișoară și portocală confiată' }],
+    })) }),
+    respond: ({ path }) => {
+      if (path.endsWith('/print')) {
+        mailed = true
+        return { emailSent: true }
+      }
+    },
+  })
+  await page.addStyleTag({ content: '.whitespace-nowrap { white-space: nowrap; display:block; overflow:hidden; width:215px }' })
+  const panel = page.locator('#cozonac-dispatch')
+  const toggle = panel.getByRole('button', { name: /^10:00–11:00/ })
+  assert.match(await toggle.innerText(), /28 cozonaci.*4 comenzi/)
+  await panel.getByRole('button', { name: /Toate sortimentele/ }).click()
+  const dialog = page.getByRole('dialog')
+  assert.match(await dialog.innerText(), /24 ×\s*Cozonac cu scorțișoară și portocală confiată/)
+  await page.keyboard.press('Escape')
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  await toggle.click()
+  await panel.getByRole('button', { name: /NORD/ }).click()
+  const row = panel.getByRole('group', { name: 'Comanda #3C' })
+  const badge = row.getByText('Printată', { exact: true })
+  assert.equal(await badge.count(), 0)
+  await row.getByRole('button', { name: 'Printează comanda' }).click()
+  await dialog.getByRole('button', { name: 'Trimite' }).click()
+  await dialog.getByRole('button', { name: 'Închide' }).click()
+  await badge.waitFor()
+})
+
 test('both dispatch views keep pending and printed orders under their Romanian calendar day across midnight', async t => {
   const { page } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
     time: new Date('2026-12-18T21:59:40Z'), context: { timezoneId: 'America/New_York' },
@@ -315,7 +350,9 @@ test('both dispatch views keep pending and printed orders under their Romanian c
   await panel.getByText('NORD', { exact: true }).filter({ visible: true }).waitFor()
   await panel.getByText('10:00–11:00').click()
   await panel.getByRole('button', { name: /NORD/ }).click()
-  assert.match(await panel.getByRole('group', { name: 'Comanda #17C' }).innerText(), /Trimis și printat/)
+  const archived = panel.getByRole('group', { name: 'Comanda #17C' })
+  assert.match(await archived.innerText(), /Trimisă cu fișă/)
+  assert.equal(await archived.getByText('Printată', { exact: true }).count(), 0)
   await day(17).click()
   await upcoming.click()
   await page.clock.fastForward(35000)

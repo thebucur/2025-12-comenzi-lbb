@@ -26,6 +26,7 @@ test('preparation and shipping batches respect the 100 order limit in both views
     assert.equal(plan.groups.size, expected.length)
     assert.deepEqual(plan.hoursByDay[0].sites[0].shifts.map(({ group }) => group.orders.length), expected)
     assert.equal(plan.hoursByDay[0].hours[0].totals[0].quantity, (amount + 1) * 2)
+    assert.equal(plan.hoursByDay[0].hours[0].orderCount, amount + 1)
   }
 })
 

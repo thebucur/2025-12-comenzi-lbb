@@ -25,7 +25,9 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   orders[3].deliveredAt = new Date()
   const stock = [{ ...product, quantity: 3 }, { ...manual, quantity: -2 }]
   let recipientEmail = 'printer@example.invalid'
+  const receipts: { messageId: string; kind: string; orderId: string }[] = []
   const tx = {
+    cozonacPrintReceipt: { createMany: async ({ data }: any) => receipts.push(...data) },
     cozonacOrder: {
       findMany: async ({ where: { pickupDay, pickupTime, locationId, cancelledAt } }: any) => orders.filter(row =>
         (cancelledAt !== null || !row.cancelledAt) && (!locationId || row.locationId === locationId) &&
@@ -48,6 +50,7 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
   t.mock.method(google, 'gmail', () => ({ users: { messages: { send: async ({ requestBody }: any) => {
     if (fail) throw new Error('Rejected')
     messages.push(Buffer.from(requestBody.raw, 'base64url').toString())
+    return { data: { id: 'mail-' + messages.length } }
   } } } }))
   const { default: router } = await import('../src/routes/cozonac-overview.routes')
   const app = express().use(express.json()).use((req, _res, next) => {
@@ -99,6 +102,12 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
     assert.deepEqual(await response.json(), { emailSent: true })
   }
   assert.equal(messages.length, 6)
+  const included = (mail: number) => receipts.filter(row => row.messageId === 'mail-' + mail).map(row => row.orderId)
+  assert.deepEqual(included(1), ['4'])
+  assert.deepEqual(included(2), ['1', '2', '3', '4', '6'])
+  assert.deepEqual(included(4), [])
+  assert.deepEqual(included(5), ['1', '2', '3', '4', '6'])
+  assert.deepEqual(included(6), ['1'])
   for (const message of messages) {
     assert.match(message, /To: printer@example\.invalid/)
     assert.doesNotMatch(message, /ignore@example/)
@@ -121,12 +130,15 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
     assert.match(texts[3], /Necesar rămas[\s\S]+ora României[\s\S]+NCSR\s+12/)
     assert.match(texts[4], /Total comandat[\s\S]+NCSR\s+105/)
     assert.match(texts[5], /#1C[\s\S]+NCSR\s+80/)
+    assert.match(texts[5], /19 decembrie 2026 · 11:00\s+Ridicare din Test/)
   }
   recipientEmail = 'invalid'
   assert.equal((await request('/print', plan)).status, 422)
   recipientEmail = 'printer@example.invalid'
   fail = true
-  assert.equal((await request('/print', plan)).status, 502)
+  const prior = receipts.length
+  assert.equal((await request('/print', printOrder)).status, 502)
+  assert.equal(receipts.length, prior)
   assert.equal(messages.length, 6)
 
   // A shipped order is already covered. A courier handover covers the other
@@ -162,6 +174,7 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
       { scope: 'day' }, { scope: 'hour', hour: '13' }, { scope: 'location', locationId: 'shop' }, { scope: 'hour', hour: 'none' },
     ]) {
       const count = messages.length
+      const previousReceipts = receipts.length
       const response = await request(path + '&' + new URLSearchParams(Object.entries(selection)))
       assert.equal(response.status, 200)
       assert.match(response.headers.get('content-disposition')!, /^inline;/)
@@ -170,9 +183,12 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
       assert.ok(version)
       const pdf = Buffer.from(await response.arrayBuffer())
       assert.equal(messages.length, count)
+      assert.equal(receipts.length, previousReceipts)
       const print = await request('/print', { ...base, ...selection, version })
       assert.equal(print.status, 200)
       assert.equal(messages.length, count + 1)
+      assert.deepEqual(included(count + 1), selection.scope === 'day' ? ['1', '2', '3', '6', '7', '8']
+        : selection.scope === 'location' ? ['1', '7', '8'] : selection.hour === 'none' ? ['8'] : ['2', '3', '6', '7'])
       const mime = messages[count]
       assert.match(mime, /To: printer@example\.invalid/)
       const file = Buffer.from(mime.split(/filename="[^"]+\.pdf"\r\n\r\n/)[1].split(/\r?\n--/)[0], 'base64')
@@ -223,5 +239,16 @@ test('live cozonac totals, stock, print snapshots and order access', async t => 
       const page = pages.find(page => page.includes('Sortiment ' + i + ' cu'))
       assert.ok(page?.includes('migdale ' + i))
     }
+  })
+
+  await t.test('courier print keeps the address and shows an explicit missing time', async t => {
+    if (spawnSync('pdftotext', ['-v']).error) return t.skip('Poppler unavailable')
+    Object.assign(orders[2], { address: 'Strada Exemplu 12', pickupTime: '' })
+    const sent = await request('/print', { kind: 'order', id: '3' })
+    assert.equal(sent.status, 200)
+    const file = Buffer.from(messages.at(-1)!.split(/filename="[^"]+\.pdf"\r\n\r\n/)[1].split(/\r?\n--/)[0], 'base64')
+    const text = spawnSync('pdftotext', ['-layout', '-', '-'], { input: file }).stdout.toString()
+    assert.match(text, /19 decembrie 2026 · Fără oră\s+Livrare la adresă[\s\S]+Strada Exemplu 12/)
+    assert.doesNotMatch(text, /Ridicare din/)
   })
 })

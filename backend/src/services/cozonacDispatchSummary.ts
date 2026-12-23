@@ -34,7 +34,7 @@ export async function loadDispatchSummary(db: Pick<Prisma.TransactionClient, 'co
       ...(filter.scope === 'location' && { locationId: filter.locationId }),
       ...(filter.scope === 'hour' && { pickupTime: filter.hour === 'none' ? '' : { startsWith: filter.hour + ':' } }),
     },
-    select: { pickupTime: true, locationName: true, items: true, updatedAt: true },
+    select: { id: true, pickupTime: true, locationName: true, items: true, updatedAt: true },
     orderBy: { number: 'asc' },
   })
   if (!orders.length) throw new CozonacInputError('Nu mai sunt comenzi pentru această centralizare.', 404)
@@ -67,7 +67,8 @@ export async function loadDispatchSummary(db: Pick<Prisma.TransactionClient, 'co
   const detail = filter.scope === 'hour' ? groups[0].label : location
   const subject = 'Centralizare cozonaci · ' + day + (detail ? ' · ' + detail : '')
   const suffix = filter.scope === 'hour' ? '-' + filter.hour : location ? '-locatie' : ''
-  return { day, location, updatedAt, groups, subject, filename: 'centralizare-' + day + suffix + '.pdf' }
+  return { day, location, updatedAt, groups, subject, orderIds: orders.map(order => order.id),
+    filename: 'centralizare-' + day + suffix + '.pdf' }
 }
 
 export type DispatchSummary = Awaited<ReturnType<typeof loadDispatchSummary>>

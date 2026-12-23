@@ -68,11 +68,11 @@ function productionGroups(orders: Order[], stock: Stock[], ordered: boolean) {
   })
 }
 
-export async function loadOverview(tx: Prisma.TransactionClient, query: OverviewQuery): Promise<Overview> {
+export async function loadOverview(tx: Prisma.TransactionClient, query: OverviewQuery) {
   const { kind, days, from, to } = query
   const orders = await tx.cozonacOrder.findMany({
     where: { cancelledAt: null, pickupDay: days.length ? { in: days } : { gte: from, lte: to } },
-    select: { pickupDay: true, deliveredAt: true, sentAt: true, items: true },
+    select: { id: true, pickupDay: true, deliveredAt: true, sentAt: true, items: true },
     orderBy: { number: 'asc' },
   })
   const ordered = query.mode === 'ordered'
@@ -81,5 +81,8 @@ export async function loadOverview(tx: Prisma.TransactionClient, query: Overview
   }), ordered)
   const columns = [kind === 'daily' || ordered ? 'Comandate' : 'De produs']
   const result = { ...query, columns, groups }
-  return { ...result, version: createHash('sha256').update(JSON.stringify(result)).digest('hex') }
+  const report: Overview = { ...result, version: createHash('sha256').update(JSON.stringify(result)).digest('hex') }
+  // Net production is a stock calculation and does not identify individual orders.
+  const sources = kind === 'daily' || ordered ? orders.map(({ id, pickupDay }) => ({ id, pickupDay })) : []
+  return { report, sources }
 }

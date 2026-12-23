@@ -206,7 +206,7 @@ export function dispatchSchedule(orders: CozonacOrder[], locationId: string, tod
       }
       locations.sort((a, b) => compareNames(a.locationName, b.locationName))
       return [{ id, label: hour.label, key: hour.key, locations, orders: locations.flatMap(group => group.orders),
-        totals: sumItems(hour.orders.flatMap(order => order.items)) }]
+        orderCount: hour.orders.length, totals: sumItems(hour.orders.flatMap(order => order.items)) }]
     })
     const orders = visible.flatMap(hour => hour.orders)
     const quantity = (rows: CozonacOrder[]) => rows.reduce((sum, order) =>

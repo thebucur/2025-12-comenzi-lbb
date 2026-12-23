@@ -37,6 +37,7 @@ export type CozonacOrder = {
   preparedAt: string | null
   sentAt: string | null
   printedAt: string | null
+  sentToPrint?: boolean
   sentFrom: 'lab' | 'local' | null
   deliveredAt: string | null
   dispatchId: string | null

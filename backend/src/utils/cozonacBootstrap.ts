@@ -65,9 +65,12 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
   const revision = { _count: true, _max: { updatedAt: true } } as const
   const ordersVersion = await tx.cozonacOrder.aggregate({ where: orderScope, ...revision })
   const stockVersion = await tx.cozonacBalance.aggregate({ where: locationScope, ...revision })
+  const printed = new Set(globalView && !admin ? (await tx.cozonacPrintReceipt.findMany({
+    where: { order: orderScope }, select: { orderId: true }, distinct: ['orderId'], orderBy: { orderId: 'asc' },
+  })).map(receipt => receipt.orderId) : [])
   const base = { admin, role, ownLocationId, locations, catalog: COZONAC_CATALOG, staffNames, freeShipments,
     stockAlerts, ...(history && { nextDay }) }
-  const version = createHash('sha256').update(JSON.stringify([userId, period, base, ordersVersion, stockVersion])).digest('hex')
+  const version = createHash('sha256').update(JSON.stringify([userId, period, base, ordersVersion, stockVersion, [...printed]])).digest('hex')
   if (previous === version) return null
 
   const rows = await tx.cozonacOrder.findMany({
@@ -82,7 +85,7 @@ export async function cozonacBootstrap(tx: Prisma.TransactionClient, userId: str
     orderBy: [{ pickupDay: 'asc' }, { pickupTime: 'asc' }, { number: 'asc' }],
   })
   const orders = rows.map(({ createdById, ...order }) => ({
-    ...order, canEdit: !admin && (globalView || createdById === userId),
+    ...order, sentToPrint: printed.has(order.id), canEdit: !admin && (globalView || createdById === userId),
   }))
   const balances = await tx.cozonacBalance.findMany({
     where: locationScope, orderBy: [{ locationId: 'asc' }, { name: 'asc' }, { size: 'asc' }],

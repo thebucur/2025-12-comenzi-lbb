@@ -17,7 +17,9 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   const reads: any[] = []
   const dispatchQueries: any[] = []
   const accounts = ['admin', 'laboratory', 'shop'].map(cozonacUser)
+  const receipts: { orderId: string }[] = []
   const database = {
+    cozonacPrintReceipt: { findMany: async () => receipts },
     location: cozonacLocations,
     user: {
       findUnique: async ({ where }: { where: { id: string } }) =>
@@ -34,7 +36,7 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
       aggregate: async () => ({ _count: 1, _max: { updatedAt: new Date(version) } }),
       findMany: async (query: any) => {
         reads.push(query)
-        return ['shop', 'colleague'].map(user => ({ createdById: cozonacUser(user).id, locationId: 'shop' }))
+        return ['shop', 'colleague'].map(user => ({ id: user, createdById: cozonacUser(user).id, locationId: 'shop' }))
       },
     },
     cozonacDispatch: {
@@ -94,8 +96,11 @@ test('active schedule is bounded, skips unchanged rows and finds free shipments 
   const poll = url + '&version=' + first.body.version
   assert.equal((await get(poll)).status, 204)
   assert.equal(reads.length, 1)
+  receipts.push({ orderId: 'shop' })
+  const printed = await get(poll)
+  assert.equal(printed.status, 200)
+  assert.deepEqual(printed.body.orders.map((o: any) => o.sentToPrint), [true, false])
   version++
-  assert.equal((await get(poll)).status, 200)
   assert.equal(reads.length, 2)
   assert.equal((await get(url + '&to=2026-12-31')).status, 200)
   assert.equal(reads.at(-1).where.OR[0].pickupDay.lte, '2026-12-31')

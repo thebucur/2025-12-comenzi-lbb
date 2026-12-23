@@ -48,7 +48,7 @@ router.get('/overview', requireOperationsView, async (req, res, next) => {
     if (req.query.cursor === cursor) await waitForChange(res)
     if (res.destroyed) return
     const observed = cursor
-    const report = await overview(query)
+    const { report } = await overview(query)
     if (req.query.version === report.version) return res.json({ cursor: observed, version: report.version })
     res.json({ ...report, cursor: observed })
   } catch (error) {
@@ -61,7 +61,7 @@ async function dispatchDocument(input: Record<string, unknown>) {
   const report = await loadDispatchSummary(prisma, input)
   const pdf = await dispatchSummaryPdf(report)
   const version = createHash('sha256').update(pdf).digest('hex')
-  return { pdf, version, subject: report.subject, filename: report.filename }
+  return { pdf, version, subject: report.subject, filename: report.filename, orderIds: report.orderIds }
 }
 
 router.get('/dispatch-summary', requireLaboratory, async (req, res, next) => {
@@ -85,6 +85,7 @@ router.post('/print', async (req, res) => {
   let pdf: Buffer
   let subject: string
   let filename: string
+  let orderIds: string[]
   try {
     if (req.body?.kind === 'order') {
       const id = req.body.id
@@ -96,6 +97,7 @@ router.post('/print', async (req, res) => {
       subject = 'Comandă cozonaci #' + order.number + 'C'
       filename = 'comanda-' + order.number + 'C.pdf'
       pdf = await orderPdf(order)
+      orderIds = [order.id]
     } else if (req.body?.kind === 'dispatch-summary') {
       if (!isLaboratory(user)) throw new CozonacInputError('Operațiune rezervată laboratorului.', 403)
       const document = await dispatchDocument(req.body)
@@ -105,9 +107,10 @@ router.post('/print', async (req, res) => {
       pdf = document.pdf
       subject = document.subject
       filename = document.filename
+      orderIds = document.orderIds
     } else {
       if (!central) throw new CozonacInputError('Nu ai acces la acest raport.', 403)
-      const report = await overview(overviewQuery(req.body ?? {}))
+      const { report, sources } = await overview(overviewQuery(req.body ?? {}))
       if (req.body.version !== report.version) {
         throw new CozonacInputError('Cifrele s-au schimbat. Verifică raportul actualizat și confirmă din nou.', 409)
       }
@@ -123,6 +126,7 @@ router.post('/print', async (req, res) => {
       subject = daily ? 'Cozonaci · Situație pe zile' : 'Cozonaci · Necesar de producție'
       filename = (daily ? 'situatie-' : 'necesar-') + report.from + '-' + report.to + '.pdf'
       pdf = await overviewPdf(report)
+      orderIds = sources.filter(row => day === undefined || row.pickupDay === day).map(row => row.id)
     }
   } catch (error) {
     if (error instanceof CozonacInputError) return res.status(error.status).json({ error: error.message })
@@ -132,13 +136,26 @@ router.post('/print', async (req, res) => {
 
   const recipient = await getConfiguredRecipientEmail()
   if (!recipient) return res.status(422).json({ error: 'Adresa de print nu este configurată corect.' })
+  let messageId: string
   try {
     const cc = await getDevCcEmail()
-    await sendPrintEmail(recipient, pdf, filename, subject, 'PDF în atașament.', cc ?? undefined)
-    res.json({ emailSent: true })
+    messageId = await sendPrintEmail(recipient, pdf, filename, subject, 'PDF în atașament.', cc ?? undefined) || randomUUID()
   } catch {
-    res.status(502).json({ error: 'Trimiterea la print nu a fost confirmată. Verifică e-mailul înainte de a retrimite.' })
+    return res.status(502).json({ error: 'Trimiterea la print nu a fost confirmată. Verifică e-mailul înainte de a retrimite.' })
   }
+  if (orderIds.length) {
+    const kind = req.body.kind
+    try {
+      await prisma.cozonacPrintReceipt.createMany({
+        data: orderIds.map(orderId => ({ messageId, kind, orderId })), skipDuplicates: true,
+      })
+    } catch (error) {
+      // Preserve the exact selection for reconciliation. Never resend an accepted email.
+      console.error('Cozonac print receipt failed', { messageId, kind, orderIds }, error)
+      return res.json({ emailSent: true, receiptSaved: false })
+    }
+  }
+  res.json({ emailSent: true })
 })
 
 export default router

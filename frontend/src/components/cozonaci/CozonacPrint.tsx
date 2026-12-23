@@ -13,8 +13,9 @@ type PrintRequest = { kind: 'order'; id: string } | (DispatchSelection & { kind:
   mode?: 'remaining' | 'ordered'; printDay?: string
 }
 
-export default function CozonacPrint({ request, admin, label = 'Printează comanda', title, disabled }: {
+export default function CozonacPrint({ request, admin, label = 'Printează comanda', title, disabled, onPrinted }: {
   request: PrintRequest; admin: boolean; label?: string; title: string; disabled?: boolean
+  onPrinted?: () => Promise<void>
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useId()
@@ -31,10 +32,14 @@ export default function CozonacPrint({ request, admin, label = 'Printează coman
     setBusy(true)
     const unknown = 'Trimiterea nu a fost confirmată. Verifică la imprimantă înainte de a retrimite.'
     try {
-      const { data } = await api.post<{ emailSent: boolean }>('/cozonaci/print', selected, orderEditAuthorization(admin))
-      setResult(data.emailSent === true
-        ? { ok: true, message: 'PDF-ul a fost trimis la adresa de print.' }
-        : { ok: false, message: unknown })
+      const { data } = await api.post<{ emailSent: boolean; receiptSaved?: boolean }>('/cozonaci/print', selected, orderEditAuthorization(admin))
+      if (data.emailSent !== true) setResult({ ok: false, message: unknown })
+      else if (data.receiptSaved === false) {
+        setResult({ ok: false, message: 'PDF-ul a fost trimis, dar marcajul nu s-a salvat. Nu retrimite documentul.' })
+      } else {
+        setResult({ ok: true, message: 'PDF-ul a fost trimis la adresa de print.' })
+        void onPrinted?.()
+      }
     } catch (reason) {
       setResult({ ok: false, message: cozonacError(reason, unknown) })
     } finally { setBusy(false) }

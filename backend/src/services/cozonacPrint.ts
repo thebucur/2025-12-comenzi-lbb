@@ -1,7 +1,6 @@
 import type { CozonacOrder } from '@prisma/client'
 import PDFDocument from 'pdfkit'
 import type { CozonacItem } from '../utils/cozonacOrders'
-import { reportDestination } from '../utils/cozonacOrders'
 import type { Overview, ReportGroup } from './cozonacOverview'
 import type { DispatchSummary } from './cozonacDispatchSummary'
 
@@ -25,7 +24,7 @@ function startPdf(title: string, created = new Date()) {
   return { doc, result }
 }
 
-function documentPdf(title: string, subtitle: string, columns: string[], groups: ReportGroup[], details: string[] = []) {
+function documentPdf(title: string, subtitle: string, columns: string[], groups: ReportGroup[], details: string[] = [], destination?: string) {
   const { doc, result } = startPdf(title)
   const stamp = generated.format(new Date())
   let y = 0
@@ -33,13 +32,23 @@ function documentPdf(title: string, subtitle: string, columns: string[], groups:
   const width = 523
   const column = columns.length === 4 ? 72 : 98
   const nameWidth = width - column * columns.length
+  let contentTop = 116
   function newPage() {
     doc.addPage()
     doc.font('Bold').fontSize(23).fillColor(ink).text(title, left, 32, { width: width - 58 })
     doc.fontSize(10).fillColor(muted).text('Pag. ' + (++page), left + width - 55, 42, { width: 55, align: 'right' })
-    doc.font('Regular').fontSize(11).text(subtitle, left, 69, { width })
-    doc.text('Generat la ' + stamp + ' · ora României', left, 86, { width })
-    y = 116
+    if (destination) {
+      doc.font('Bold').fontSize(23)
+      const height = doc.heightOfString(subtitle, { width: width - 24 }) + doc.heightOfString(destination, { width: width - 24 }) + 26
+      doc.rect(left, 70, width, height).fill('#e1e8f3')
+      doc.fillColor(ink).text(subtitle, left + 12, 80, { width: width - 24 })
+      doc.text(destination, left + 12, doc.y + 6, { width: width - 24 })
+      contentTop = 70 + height + 36
+    } else {
+      doc.font('Regular').fontSize(11).text(subtitle, left, 69, { width })
+    }
+    doc.font('Regular').fontSize(11).fillColor(muted).text('Generat la ' + stamp + ' · ora României', left, contentTop - 30, { width })
+    y = contentTop
   }
   function cells(values: (string | number)[], top: number, size: number) {
     values.forEach((value, i) => {
@@ -68,7 +77,7 @@ function documentPdf(title: string, subtitle: string, columns: string[], groups:
     const height = (name: string) => doc.font('Bold').fontSize(16).heightOfString(name, { width: nameWidth - 12 }) + 13
     const fullHeight = 53 + group.rows.reduce((sum, row) => sum + height(row.name), 0) + 32
     // Keep a day or size on a single page whenever the entire table fits.
-    const required = fullHeight <= 800 - 116 ? fullHeight : 53 + height(group.rows[0].name)
+    const required = fullHeight <= 800 - contentTop ? fullHeight : 53 + height(group.rows[0].name)
     if (y + required > 800) newPage()
     heading(group)
     for (const [index, row] of group.rows.entries()) {
@@ -151,7 +160,7 @@ export function orderPdf(order: CozonacOrder) {
   const items = order.items as unknown as CozonacItem[]
   const details = [
     order.cancelledAt && 'Anulată · ' + generated.format(order.cancelledAt),
-    reportDestination(order) + (order.address ? ' · ' + order.address : ''),
+    order.address,
     order.clientName + (order.phone ? ' · ' + order.phone : ''),
     order.staffName && 'Preluată de ' + order.staffName,
     order.advance != null && 'Avans ' + order.advance.toLocaleString('ro-RO') + ' lei',
@@ -160,9 +169,9 @@ export function orderPdf(order: CozonacOrder) {
     order.notes,
   ].filter((line): line is string => !!line)
   return documentPdf('Comandă cozonaci #' + order.number + 'C',
-    'Predare · ' + date.format(new Date(order.pickupDay)) + ' · ' + (order.pickupTime || 'Fără oră'),
+    fullDay.format(new Date(order.pickupDay)) + ' · ' + (order.pickupTime || 'Fără oră'),
     ['Bucăți'], [{
       label: 'Cozonaci', totals: [items.reduce((sum, item) => sum + item.quantity, 0)],
       rows: items.map(item => ({ key: item.key, name: item.name, values: [item.quantity] })),
-    }], details)
+    }], details, order.method === 'delivery' ? 'Livrare la adresă' : 'Ridicare din ' + order.locationName)
 }

@@ -66,6 +66,7 @@ model Order {
 }
 
 model CozonacOrder {
+  printReceipts CozonacPrintReceipt[]
   location Location @relation(fields: [locationId], references: [id], onDelete: Restrict)
   requestHash String?
   @@index([pickupDay, pickupTime, number])
@@ -103,6 +104,17 @@ model CozonacOrder {
   @@index([locationId, pickupDay, pickupTime])
   @@index([createdById, pickupDay])
   @@index([cakeOrderId])
+}
+
+model CozonacPrintReceipt {
+  messageId String
+  orderId   String
+  order     CozonacOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  kind      String
+  sentAt    DateTime @default(now())
+
+  @@id([messageId, orderId])
+  @@index([orderId])
 }
 
 model CozonacCounter {
