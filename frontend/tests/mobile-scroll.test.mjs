@@ -68,10 +68,19 @@ for (const engine of [chromium, webkit]) {
     assert.ok(await production.evaluate(el => Math.abs(el.closest('summary').getBoundingClientRect().top) < 2))
     assert.ok(await plan.evaluate(el => el.scrollHeight <= el.clientHeight + 1))
     await production.click()
+    const search = page.getByRole('searchbox', { name: 'Caută după număr sau nume client' })
+    const protocol = page.getByRole('group', { name: 'Filtru Protocol' })
+    await search.waitFor()
+    const field = await search.boundingBox()
+    assert.ok((await protocol.boundingBox()).y >= field.y + field.height)
     const dispatch = page.locator('#cozonac-dispatch')
     await dispatch.locator(':scope > summary').click()
     const menu = dispatch.getByRole('region', { name: 'Pregătire și expediere' })
     await menu.waitFor()
+    const location = menu.getByRole('button', { name: /LABORATOR.*10 de predat/ })
+    await location.click()
+    await menu.getByRole('button', { name: /De pregătit.*10/, expanded: true }).waitFor()
+    assert.ok(await location.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
     const session = engine === chromium ? await page.context().newCDPSession(page) : null
     async function swipe(direction) {
       for (let i = 0; i <= 12; i++) {
@@ -95,6 +104,8 @@ for (const engine of [chromium, webkit]) {
     const first = page.getByRole('heading', { name: 'Cozonaci', exact: true })
     for (const viewport of [{ width: 360, height: 540 }, { width: 812, height: 375 }, { width: 1280, height: 720 }]) {
       await page.setViewportSize(viewport)
+      // Let WebKit finish reflowing the expanded order cards after rotation.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
       assert.ok(await menu.evaluate(el => el.clientHeight >= el.scrollHeight - 1), 'nested vertical scroller')
       const top = await dispatch.evaluate(el => {
         el.scrollIntoView({ block: 'start' })

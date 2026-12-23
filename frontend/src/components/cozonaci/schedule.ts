@@ -165,16 +165,16 @@ export function stockItems(products: CozonacProduct[], values: Record<string, st
 
 export const MAX_DISPATCH_ORDERS = 100
 export type Group = { id: string; locationId: string; locationName: string; orders: CozonacOrder[]; batch?: string }
-type LocationSchedule = {
+export type LocationSchedule = {
   name: string
   id: string
   shifts: { group: Group; label: string }[]
-  pending: CozonacOrder[]
+  stages: Record<'done' | 'ready' | 'todo', CozonacOrder[]>
 }
 
 export function dispatchSchedule(orders: CozonacOrder[], locationId: string, today: string) {
   const groups = new Map<string, Group>()
-  const days = groupOrders(orders, order => order.pickupDay)
+  const days = groupOrders(orders.filter(order => !order.cancelledAt), order => order.pickupDay)
   const hoursByDay = [...days].sort(([a], [b]) => compareDays(a, b, today)).map(([day, rows]) => {
     const schedulesByLocation = new Map<string, LocationSchedule>()
     const visible = groupHours(rows, false).flatMap(hour => {
@@ -191,7 +191,13 @@ export function dispatchSchedule(orders: CozonacOrder[], locationId: string, tod
       const locations: Group[] = []
       for (const [key, rows] of byLocation) {
         const { locationId, locationName } = rows[0]
-        const schedule: LocationSchedule = schedulesByLocation.get(locationId) ?? { id: locationId, name: locationName, shifts: [], pending: [] }
+        const schedule: LocationSchedule = schedulesByLocation.get(locationId) ?? {
+          id: locationId, name: locationName, shifts: [], stages: { done: [], ready: [], todo: [] },
+        }
+        for (const order of rows) {
+          const stage = order.sentAt || order.deliveredAt ? 'done' : order.preparedAt ? 'ready' : 'todo'
+          schedule.stages[stage].push(order)
+        }
         const batches = Math.ceil(rows.length / MAX_DISPATCH_ORDERS)
         for (let i = 0; i < batches; i++) {
           const batch = batches > 1 ? `Lot ${i + 1}/${batches}` : undefined
@@ -200,7 +206,6 @@ export function dispatchSchedule(orders: CozonacOrder[], locationId: string, tod
           groups.set(group.id, group)
           locations.push(group)
           schedule.shifts.push({ group, label: hour.label })
-          schedule.pending.push(...group.orders.filter(order => !isLabPickup(order) && !order.sentAt))
         }
         schedulesByLocation.set(locationId, schedule)
       }
@@ -212,6 +217,12 @@ export function dispatchSchedule(orders: CozonacOrder[], locationId: string, tod
     const quantity = (rows: CozonacOrder[]) => rows.reduce((sum, order) =>
       sum + order.items.reduce((subtotal, item) => subtotal + item.quantity, 0), 0)
     const sites = [...schedulesByLocation.values()].sort((a, b) => compareNames(a.name, b.name))
+    // Merge pickup and courier batches back into pickup time order within each day.
+    for (const site of sites) {
+      for (const stage of Object.values(site.stages)) {
+        stage.sort((a, b) => (a.pickupTime || '24:00').localeCompare(b.pickupTime || '24:00') || a.number - b.number)
+      }
+    }
     return { day, hours: visible, sites, orderCount: orders.length, total: quantity(orders), remaining: quantity(orders.filter(needsStock)) }
   }).filter(day => day.hours.length)
   return { groups, hoursByDay }

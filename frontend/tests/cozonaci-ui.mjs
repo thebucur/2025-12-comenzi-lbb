@@ -283,8 +283,10 @@ test('dispatch summaries open a PDF and print the previewed selection without sh
     assert.deepEqual(print.body, { kind: 'dispatch-summary', day, ...selection, version: 'preview-' + selection.scope })
   }
   await check('Toate locațiile', { scope: 'day' })
+  await panel.getByRole('button', { name: 'Pe ore' }).click()
   await check('10:00–11:00', { scope: 'hour', hour: '10' })
   await panel.getByRole('button', { name: 'Pe locații' }).click()
+  await panel.getByRole('button', { name: /^NORD/ }).click()
   await check('NORD', { scope: 'location', locationId: 'shop' })
   assert.equal(requests.filter(req => req.method !== 'GET').length, 3)
 })
@@ -306,6 +308,7 @@ test('compact hour shows full counts and a separate assortment panel, then refre
   })
   await page.addStyleTag({ content: '.whitespace-nowrap { white-space: nowrap; display:block; overflow:hidden; width:215px }' })
   const panel = page.locator('#cozonac-dispatch')
+  await panel.getByRole('button', { name: 'Pe ore' }).click()
   const toggle = panel.getByRole('button', { name: /^10:00–11:00/ })
   assert.match(await toggle.innerText(), /28 cozonaci.*4 comenzi/)
   await panel.getByRole('button', { name: /Toate sortimentele/ }).click()
@@ -336,6 +339,7 @@ test('both dispatch views keep pending and printed orders under their Romanian c
   const dates = () => panel.locator('h3 time').evaluateAll(nodes => nodes.map(node => node.dateTime))
   const past = panel.getByRole('tab', { name: 'Zile anterioare' })
   const upcoming = panel.getByRole('tab', { name: 'Azi și următoarele zile' })
+  await panel.getByRole('button', { name: 'Pe ore' }).click()
   const day = number => panel.getByRole('button', { name: new RegExp(number + ' decembrie') })
   await day(18).waitFor()
   assert.equal(await upcoming.getAttribute('aria-selected'), 'true')
@@ -363,7 +367,7 @@ test('both dispatch views keep pending and printed orders under their Romanian c
   assert.deepEqual(await dates(), ['2026-12-18', '2026-12-17', '2026-12-16'])
   await panel.getByRole('button', { name: 'Pe locații' }).click()
   await day(18).click()
-  await panel.getByRole('button', { name: /10:00–11:00/ }).click()
+  await panel.getByRole('button', { name: /^NORD/ }).click()
   assert.match(await panel.getByRole('group', { name: 'Comanda #18C' }).innerText(), /Pregătit/)
 })
 
@@ -394,6 +398,7 @@ test('lab uses the regular session for production and groups handovers by pickup
   const { page, requests } = await dashboard(t, 'LABORATORY')
   assert.equal(await page.locator('#cozonac-dispatch').count(), 1)
   await page.getByText('Pregătire și expediere', { exact: true }).click()
+  await page.locator('#cozonac-dispatch').getByRole('button', { name: 'Pe ore' }).click()
   await page.locator('#cozonac-dispatch').getByText('10:00–11:00').click()
   const pickup = page.locator('#cozonac-dispatch [role=group]').filter({ hasText: /Ridicare din laborator/i }).last()
   assert.equal(await pickup.getByRole('checkbox').count(), 1)
@@ -418,6 +423,59 @@ test('lab uses the regular session for production and groups handovers by pickup
   assert.ok(requests.every(req => req.token === 'Bearer normal-token'))
 })
 
+test('location groups use saved state, keep closed counts current and move orders only on success', async t => {
+  const state = { preparedAt: null, sentAt: null }
+  const { page, requests } = await dashboard(t, 'LABORATORY', '#cozonac-dispatch', {
+    bootstrap: data => ({ ...data, orders: [
+      { ...data.orders[2], ...state },
+      { ...data.orders[2], number: 4, id: 'ready', preparedAt: 'ready' },
+      { ...data.orders[2], number: 5, id: 'sent', preparedAt: 'ready', sentAt: 'sent' },
+      { ...data.orders[2], number: 6, id: 'delivered', preparedAt: 'ready', deliveredAt: 'delivered' },
+    ] }),
+    respond: ({ path, body }) => {
+      if (path.endsWith('/prepared')) state.preparedAt = body.prepared ? 'ready' : null
+      if (path.endsWith('/dispatch')) state.sentAt = 'sent'
+      if (path.endsWith('/unship')) state.sentAt = null
+    },
+  })
+  const panel = page.locator('#cozonac-dispatch')
+  await panel.getByRole('button', { name: 'Pe locații', pressed: true }).waitFor()
+  await panel.getByRole('button', { name: /NORD.*2 de expediat/, expanded: false }).click()
+  const group = name => panel.getByRole('group', { name, exact: true })
+  const header = (name, count, expanded) => group(name).getByRole('button', { name: new RegExp(name + '.*' + count), expanded })
+  const row = name => group(name).getByRole('group', { name: 'Comanda #3C' })
+  const todo = 'De pregătit', ready = 'De trimis', done = 'Trimise / Predate'
+  await header(todo, 1, true).waitFor()
+  await header(done, 2, false).waitFor()
+  await group(ready).getByText('#4C', { exact: true }).waitFor()
+  await header(ready, 1, true).click()
+  assert.ok(requests.every(req => req.method === 'GET'))
+
+  const prepare = name => row(name).getByRole('checkbox', { name: 'Pregătit' }).click()
+  await page.route('**/cozonaci/prepared', route => route.fulfill({ status: 409, json: { error: 'Salvare refuzată' } }), { times: 1 })
+  await prepare(todo)
+  await row(todo).getByText('Salvare refuzată').waitFor()
+  await header(ready, 1, false).waitFor()
+  await prepare(todo)
+  await header(ready, 2, false).click()
+  await header(todo, 0, true).waitFor()
+  await prepare(ready)
+  await row(todo).waitFor()
+  await prepare(todo)
+  await row(ready).getByRole('checkbox', { name: 'Trimisă' }).click()
+  await header(done, 3, false).click()
+  await panel.getByRole('button', { name: /NORD.*1 de expediat/, expanded: true }).waitFor()
+  await group(done).getByText('#5C', { exact: true }).waitFor()
+  await group(done).getByText('#6C', { exact: true }).waitFor()
+  page.once('dialog', dialog => dialog.accept())
+  await row(done).getByRole('checkbox', { name: 'Trimisă', checked: true }).click()
+  await row(ready).waitFor()
+  await header(done, 2, true).waitFor()
+  await panel.getByRole('button', { name: /NORD.*2 de expediat/, expanded: true }).click()
+  assert.equal(await row(ready).isVisible(), false)
+  assert.deepEqual(requests.find(req => req.path.endsWith('/unship')).body, { ids: ['2'] })
+})
+
 test('laboratory can ship one handed-over order and undo only its handover', async t => {
   const state = { deliveredAt: null, sentAt: null }
   const at = '2026-12-24T10:00:00.000Z'
@@ -435,18 +493,17 @@ test('laboratory can ship one handed-over order and undo only its handover', asy
       }], next: null }
     },
   })
-  await page.getByRole('button', { name: 'Detalii comenzi' }).click()
   await page.getByRole('searchbox').fill('#3C')
   const result = page.locator('#cozonac-search-results summary')
   await result.waitFor()
   const panel = page.locator('#cozonac-dispatch')
-  await panel.getByText('10:00–11:00').click()
-  await panel.locator('button[aria-controls^=detalii-expediere-]').filter({ hasText: 'NORD' }).click()
+  await panel.getByRole('button', { name: /^NORD/ }).click()
   const row = panel.getByRole('group', { name: 'Comanda #3C', exact: true })
   const deliver = row.getByRole('button', { name: 'Predă', exact: true })
   const undo = row.getByRole('button', { name: 'Anulează predarea' })
   const shipped = row.getByRole('checkbox', { name: 'Trimisă' })
   await deliver.click()
+  await panel.getByRole('button', { name: /Trimise . Predate.*1/, expanded: false }).click()
   await undo.waitFor()
   await result.getByText('Predată', { exact: true }).waitFor()
   assert.equal(await shipped.isChecked(), false)

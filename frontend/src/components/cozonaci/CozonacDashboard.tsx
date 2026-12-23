@@ -458,7 +458,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const role = admin ? 'ADMIN' : data?.role
   const laboratory = role === 'LABORATORY'
   const store = role === 'STORE'
-  const showSearch = store || showOrderDetails
+  const showSearch = laboratory || store || showOrderDetails
   const searching = showSearch && Boolean(query.trim() || protocolFilter)
   const search = useOrderSearch(admin, searching ? query.trim() : '', searching ? protocolFilter : '')
   async function refreshOrders() {
@@ -475,7 +475,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   useEffect(() => {
     if (!showDispatch) return
     setStaffView('orders')
-    const frame = requestAnimationFrame(() => document.getElementById('cozonac-dispatch')?.scrollIntoView())
+    const frame = requestAnimationFrame(() => document.getElementById('cozonac-order-search')?.scrollIntoView())
     return () => cancelAnimationFrame(frame)
   }, [showDispatch])
 
@@ -547,7 +547,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
     setStatus(`Comanda #${order.number}C a fost ${editId ? 'actualizată' : 'salvată'}.`)
     setStaffView('orders')
     if (editId && searching) {
-      void refresh()
+      void refreshOrders()
       formMode(false)
       return
     }
@@ -569,6 +569,23 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
   const canShowTotals = central || !!data?.ownLocationId
   const remaining = days.reduce((sum, day) => sum + day.remaining, 0)
   const total = days.reduce((sum, day) => sum + day.total, 0)
+  const searchPanel = data && showSearch && <>
+    <div role="search" aria-label="Căutare comenzi de cozonaci" className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
+      <label className="min-w-0 text-sm font-semibold">Caută după număr sau nume client
+        <input type="search" enterKeyHint="search" autoComplete="off" maxLength={300} className={filterField}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur() }}
+          placeholder="Ex. #42C sau Ionescu" value={query} onChange={event => setQuery(event.target.value)} />
+      </label>
+      <div role="group" aria-label="Filtru Protocol" className="grid grid-cols-[auto_1fr_1fr] gap-1 rounded-xl bg-primary p-1">
+        {protocolFilters.map(({ value, label }) => <button type="button" key={value} aria-pressed={protocolFilter === value}
+          className={`min-h-11 rounded-lg px-2 text-sm font-bold md:px-4 ${protocolFilter === value ? 'bg-purple-800 text-white' : 'text-secondary hover:bg-white'}`}
+          onClick={() => setProtocolFilter(value)}>{label}</button>)}
+      </div>
+    </div>
+    {laboratory && searching && <p className="text-sm text-secondary/80">Rezultate din toate perioadele și locațiile accesibile</p>}
+    {searching && <OrderSearchResults key={JSON.stringify([query.trim(), protocolFilter])}
+      search={search} data={data} refresh={refreshOrders} />}
+  </>
   const Surface = admin ? 'section' : 'main'
 
   return (
@@ -648,11 +665,11 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           <section id="cozonac-orders-panel" hidden={operator && staffView !== 'orders'} className="card-neumorphic space-y-4 p-4 sm:p-6"
             aria-label={central ? 'Filtre și detalii cozonaci' : undefined} aria-labelledby={central ? undefined : 'cozonac-orders-title'}>
             <div className="cozonac-heading flex flex-wrap items-center justify-between gap-2 py-2">
-              {central && searching && <div>
+              {admin && searching && <div>
                 <h2 className="text-xl font-bold">Rezultate căutare</h2>
                 <p className="text-sm text-secondary/80">Toate perioadele și locațiile accesibile</p>
               </div>}
-              {central && !searching && !invalidRange && <div>
+              {central && (laboratory || !searching) && !invalidRange && <div>
                 <h2 className="text-xl font-bold">{orderCount} {orderCount === 1 ? 'comandă' : 'comenzi'} · {total} {total === 1 ? 'cozonac' : 'cozonaci'}</h2>
                 {!showDaily && <p className="text-sm text-secondary/80">{remaining} de trimis sau de predat</p>}
                 <p className="text-xs font-semibold text-secondary/80">{shortDay(from)}{to !== from && ` – ${shortDay(to)}`}</p>
@@ -673,21 +690,8 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
             {central && <section id="cozonac-daily" aria-label="Situație pe zile" hidden={!showDaily}>
               <CozonacOverview admin={admin} kind="daily" today={today} active={showDaily && staffView === 'orders'} />
             </section>}
-            {showSearch && <div role="search" aria-label="Căutare comenzi de cozonaci" className="grid items-end gap-3 md:grid-cols-[minmax(0,1fr)_auto]">
-              <label className="min-w-0 text-sm font-semibold">Caută după număr sau nume client
-                <input type="search" enterKeyHint="search" autoComplete="off" maxLength={300} className={filterField}
-                  onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur() }}
-                  placeholder="Ex. #42C sau Ionescu" value={query} onChange={event => setQuery(event.target.value)} />
-              </label>
-              <div role="group" aria-label="Filtru Protocol" className="grid grid-cols-[auto_1fr_1fr] gap-1 rounded-xl bg-primary p-1">
-                {protocolFilters.map(({ value, label }) => <button type="button" key={value} aria-pressed={protocolFilter === value}
-                  className={`min-h-11 rounded-lg px-2 text-sm font-bold md:px-4 ${protocolFilter === value ? 'bg-purple-800 text-white' : 'text-secondary hover:bg-white'}`}
-                  onClick={() => setProtocolFilter(value)}>{label}</button>)}
-              </div>
-            </div>}
-            {searching && <OrderSearchResults key={JSON.stringify([query.trim(), protocolFilter])}
-              search={search} data={data} refresh={refreshOrders} />}
-            <div hidden={searching} className="space-y-4">
+            {!laboratory && searchPanel}
+            <div hidden={searching && !laboratory} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-secondary/10 pt-3">
               {central && <h3 className="font-bold">Lista comenzilor</h3>}
               <button type="button" className={secondaryButton} aria-expanded={showFilters} aria-controls="cozonac-schedule-filters"
@@ -726,7 +730,7 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
               </div>
             </div>
             {invalidRange && <p className="text-sm text-red-800" role="alert">Alege un interval de date valid.</p>}
-            <div id="cozonac-schedule-details" className="space-y-3" hidden={central && !showOrderDetails}>
+            <div id="cozonac-schedule-details" className="space-y-3" hidden={central && (!showOrderDetails || searching)}>
             {!invalidRange && store && canShowTotals && (
               <p className="flex items-center gap-2 text-sm font-semibold">
                 <strong className="rounded-full bg-purple-100 px-3 py-1 text-base tabular-nums text-purple-950">{remaining}</strong>
@@ -781,7 +785,11 @@ export default function CozonacDashboard({ admin = false }: { admin?: boolean })
           </section>
         </>
       )}
-      {central && data && <div hidden={formOpen || quickProtocol || (laboratory && staffView === 'stock')}><CozonacAdminPanel admin={admin} data={data} refresh={refreshOrders} today={today} from={from} to={to} locationId={locationId} /></div>}
+      {central && data && <div hidden={formOpen || quickProtocol || (laboratory && staffView === 'stock')}>
+        <CozonacAdminPanel admin={admin} data={data} refresh={refreshOrders} today={today} from={from} to={to} locationId={locationId}>
+          {laboratory && !formOpen && !quickProtocol && searchPanel}
+        </CozonacAdminPanel>
+      </div>}
     </Surface>
   )
 }

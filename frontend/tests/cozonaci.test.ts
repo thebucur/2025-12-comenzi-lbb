@@ -69,7 +69,7 @@ test('either handover or dispatch covers a quantity once while gross totals incl
   assert.equal(productionPlan([], orders, []).demand.get('nuca-mare'), 2)
   const [dispatch] = dispatchSchedule(orders, '', '2026-12-08').hoursByDay
   assert.equal(dispatch.remaining, 2)
-  assert.deepEqual(dispatch.sites.flatMap(site => site.pending.map(row => row.number)), [3, 6])
+  assert.deepEqual(dispatch.sites.flatMap(site => site.stages.done.map(row => row.number)), [3, 5, 1, 4, 6])
 })
 
 test('direct pickups get their own preparation batch, separate from couriers at the same hour and location', () => {
@@ -86,8 +86,29 @@ test('direct pickups get their own preparation batch, separate from couriers at 
   assert.equal(plan.groups.size, 2)
   assert.equal(plan.hoursByDay[0].sites.length, 1)
   const site = plan.hoursByDay[0].sites[0]
-  assert.deepEqual(site?.pending.map(row => row.number), [3])
+  assert.deepEqual(site.stages.todo.map(row => row.number), [2, 3])
   assert.deepEqual(site.shifts.map(({ group }) => group.orders.map(row => row.number)), [[1, 2], [3]])
+})
+
+test('locations classify active orders once by saved status and sort across pickup and courier batches', () => {
+  const ready = { preparedAt: 'ready' }
+  const orders = [
+    order(1, '10:10', ready),
+    order(2, '10:30', { ...ready, sentAt: 'sent' }),
+    order(3, '10:20', { ...ready, deliveredAt: 'delivered' }),
+    order(4, '10:40', { ...ready, sentAt: 'sent', deliveredAt: 'delivered' }),
+    order(5, '10:50', ready),
+    order(6, '10:25', { ...ready, method: 'delivery' }),
+    order(7, '09:00', { cancelledAt: 'cancelled' }),
+    order(8, ''),
+    order(9, '08:00'),
+  ]
+  const [day] = dispatchSchedule(orders, '', '2026-12-08').hoursByDay
+  const { todo, ready: prepared, done } = day.sites[0].stages
+  assert.deepEqual(todo.map(row => row.number), [9, 8])
+  assert.deepEqual(prepared.map(row => row.number), [1, 6, 5])
+  assert.deepEqual(done.map(row => row.number), [3, 2, 4])
+  assert.equal(day.orderCount, 8)
 })
 
 test('a stock retry reuses the pending operation and only the next confirmed sale receives a fresh ID', () => {

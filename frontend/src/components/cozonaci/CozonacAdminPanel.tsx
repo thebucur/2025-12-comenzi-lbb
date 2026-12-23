@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import axios from 'axios'
 import api, { orderEditAuthorization } from '../../services/api'
@@ -12,6 +12,7 @@ import { changeHandover, openPdf, useCozonacBootstrap } from './cozonacApi'
 import CozonacInventory from './CozonacInventory'
 import CozonacPrint from './CozonacPrint'
 import DispatchSummaryActions from './DispatchSummaryActions'
+import DispatchLocation from './DispatchLocation'
 import DispatchHourToggle from './DispatchHourToggle'
 import { CancelOrderButton, FreeHistory, HandoverButton } from './CozonacCorrections'
 import CozonacOverview from './CozonacOverview'
@@ -47,7 +48,7 @@ export function ShippingStatus({ order }: { order: CozonacOrder }) {
   return <span className={`${pill} ${stage.color}`}>{stage.label}</span>
 }
 
-export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboard, today, from, to, locationId }: CozonacAdminPanelProps) {
+export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboard, today, from, to, locationId, children }: PropsWithChildren<CozonacAdminPanelProps>) {
   const { hash } = useLocation()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -65,7 +66,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
   const [historyCursor, setHistoryCursor] = useState('')
   const [openDays, setOpenDays] = useState<Record<string, boolean>>({})
   const [openHours, setOpenHours] = useState<string[]>([])
-  const [dispatchView, setDispatchView] = useState<'hours' | 'locations'>('hours')
+  const [dispatchView, setDispatchView] = useState<'hours' | 'locations'>('locations')
   const [deliverySelection, setDeliverySelection] = useState<Record<string, string>>({})
   const [removedDeliveryIds, setRemovedDeliveryIds] = useState<Set<string>>(() => new Set())
   const [generatedSheets, setGeneratedSheets] = useState<{ id: string; locationId: string }[]>([])
@@ -77,6 +78,9 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
   }, [hash])
 
   const sites = data.locations
+  // Use the entire location list so filters and days keep the same colors.
+  const siteHues = useMemo(() => new Map(sites.map(site => site.id).sort()
+    .map((id, index) => [id, (210 + index * 137.508) % 360])), [sites])
   const stores = sites.filter(site => site.id !== 'lab')
   const { products, productsByKey, lab, deficits } = useMemo(
     () => productionPlan(data.catalog, data.orders, data.balances), [data],
@@ -205,13 +209,13 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
     await refresh()
   }
 
-  async function setShipped(group: Group, shipped: boolean) {
-    const orders = group.orders.filter(order => Boolean(order.sentAt) !== shipped)
+  async function setShipped(batch: CozonacOrder[], shipped: boolean) {
+    const orders = batch.filter(order => Boolean(order.sentAt) !== shipped)
     if (!orders.length) return
     const ids = orders.map(order => order.id).sort()
     if (shipped) {
       const direct = isLabPickup(orders[0])
-      await postWithRequestId(direct ? 'allocate' : 'dispatch', { ids, locationId: group.locationId, freeItems: [] })
+      await postWithRequestId(direct ? 'allocate' : 'dispatch', { ids, locationId: orders[0].locationId, freeItems: [] })
       if (!direct) selectDeliveryOrders(orders, true)
     } else {
       const adjustments = orders.map(order => {
@@ -255,6 +259,55 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
     </button>
   }
 
+  function renderOrder(order: CozonacOrder, batchId?: string) {
+    const direct = isLabPickup(order)
+    const byLocation = !batchId
+    const feedbackId = batchId ?? order.id
+    return <div key={order.id} role="group" aria-label={`Comanda ${title(order.number)}`}
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-secondary/10 p-2 text-sm text-secondary">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <strong id={`dispatch-order-${order.id}`}>{title(order.number)}</strong>
+        {order.sentToPrint && <span className={`${pill} bg-purple-100 text-purple-950`}>Printată</span>}
+        <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
+        <CozonacItems items={order.items} />
+        {byLocation && order.locationId === 'lab' && <span className="text-xs font-semibold">{direct ? 'Ridicare din laborator' : 'Curier'}</span>}
+        {(byLocation ? order.printedAt : !order.sentAt || order.printedAt) && <ShippingStatus order={order} />}
+        {order.deliveredAt && <span role="status" className={`${pill} bg-emerald-100 text-emerald-900`}>Predată</span>}
+        {canPrepare(order) && <label className="flex min-h-11 items-center gap-2 font-semibold">
+          <input type="checkbox" className="size-4 accent-purple-700" disabled={busy} checked={Boolean(order.preparedAt)}
+            onChange={event => {
+              const prepared = event.target.checked
+              void action(() => setPrepared([order.id], prepared), undefined, feedbackId)
+            }} />
+          Pregătit
+        </label>}
+        <HandoverButton order={order} disabled={busy} describedBy={`dispatch-order-${order.id}`}
+          onClick={() => void action(() => changeHandover(order, refresh), undefined, feedbackId)} />
+        {(!direct || order.deliveredAt || order.sentAt) && <label className="flex min-h-11 items-center gap-2 font-semibold">
+          <input type="checkbox" className="size-4 accent-purple-700" checked={Boolean(order.sentAt)}
+            disabled={busy} aria-describedby={`dispatch-order-${order.id}`}
+            onChange={() => void action(() => setShipped([order], !order.sentAt), undefined, feedbackId)} />
+          Trimisă
+        </label>}
+        <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} onPrinted={refresh} />
+        {!admin && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
+        {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
+        {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
+          to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>}
+      </div>
+      {!direct && canAddToDelivery(order) && (
+        <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" className="size-4 accent-purple-700"
+            checked={Boolean(deliverySelection[order.id])}
+            disabled={busy}
+            onChange={event => selectDeliveryOrders([order], event.target.checked)} />
+          Adaugă în fișa de livrare
+        </label>
+      )}
+      {byLocation && feedback(order.id)}
+    </div>
+  }
+
   function renderGroup(group: Group, label: string, byLocation = false) {
     const direct = isLabPickup(group.orders[0])
     if (group.locationId === 'lab') label += direct ? ' · Ridicare din laborator' : ' · Curier'
@@ -291,11 +344,11 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
           {!direct && <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input type="checkbox" className="size-4 accent-purple-700" checked={allShipped} disabled={busy}
               ref={node => { if (node) node.indeterminate = partlyShipped }}
-              onChange={() => void action(() => setShipped(group, !allShipped), undefined, group.id)} />
+              onChange={() => void action(() => setShipped(group.orders, !allShipped), undefined, group.id)} />
             Trimis
           </label>}
           {!direct && (partlyShipped || allShipped) && <button type="button" className="min-h-11 text-sm font-semibold text-purple-800 underline" disabled={busy}
-            onClick={() => void action(() => setShipped(group, false), undefined, group.id)}>Retrage trimiterea</button>}
+            onClick={() => void action(() => setShipped(group.orders, false), undefined, group.id)}>Retrage trimiterea</button>}
         </div>
       </div>
       {!direct && deliverySelectionButton(group.orders)}
@@ -305,47 +358,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
       {feedback(group.id)}
       <div id={detailsId} hidden={!expanded} className="space-y-2 border-t border-secondary/10 pt-2">
         {expanded && <>
-          {group.orders.map(order => <div key={order.id} role="group" aria-label={`Comanda ${title(order.number)}`}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-secondary/10 p-2 text-sm text-secondary">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <strong id={`dispatch-order-${order.id}`}>{title(order.number)}</strong>
-              {order.sentToPrint && <span className={`${pill} bg-purple-100 text-purple-950`}>Printată</span>}
-              <span className="min-w-0 break-words">{order.pickupTime || 'Fără oră'} · {order.clientName}</span>
-              <CozonacItems items={order.items} />
-              {(!order.sentAt || order.printedAt) && <ShippingStatus order={order} />}
-              {order.deliveredAt && <span role="status" className={`${pill} bg-emerald-100 text-emerald-900`}>Predată</span>}
-              <HandoverButton order={order} disabled={busy} describedBy={`dispatch-order-${order.id}`}
-                onClick={() => void action(() => changeHandover(order, refresh), undefined, group.id)} />
-              {(!direct || order.deliveredAt || order.sentAt) && <label className="flex min-h-11 items-center gap-2 font-semibold">
-                <input type="checkbox" className="size-4 accent-purple-700" checked={Boolean(order.sentAt)}
-                  disabled={busy} aria-describedby={`dispatch-order-${order.id}`}
-                  onChange={() => void action(() => setShipped({ ...group, orders: [order] }, !order.sentAt), undefined, group.id)} />
-                Trimisă
-              </label>}
-              <CozonacPrint admin={admin} title={`Comandă #${order.number}C`} request={{ kind: 'order', id: order.id }} onPrinted={refresh} />
-              {!admin && order.canEdit && <CancelOrderButton order={order} onCancel={() => refresh()} />}
-              {order.protocol && <span className={`${pill} bg-amber-100 text-amber-950`}>Protocol</span>}
-              {!admin && order.canEdit && <Link className="inline-flex min-h-11 items-center font-semibold text-purple-800 underline"
-                to={`/cozonaci?edit=${encodeURIComponent(order.id)}`}>Editează comanda</Link>}
-            </div>
-            {canPrepare(order) && <label className="flex min-h-11 items-center gap-2 text-secondary/80">
-              <input type="checkbox" className="size-4 accent-purple-700" disabled={busy} checked={Boolean(order.preparedAt)}
-                onChange={event => {
-                  const prepared = event.target.checked
-                  void action(() => setPrepared([order.id], prepared), undefined, group.id)
-                }} />
-              Pregătit
-            </label>}
-            {!direct && canAddToDelivery(order) && (
-              <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
-                    <input type="checkbox" className="size-4 accent-purple-700"
-                      checked={Boolean(deliverySelection[order.id])}
-                      disabled={busy}
-                      onChange={event => selectDeliveryOrders([order], event.target.checked)} />
-                    Adaugă în fișa de livrare
-              </label>
-            )}
-          </div>)}
+          {!byLocation && group.orders.map(order => renderOrder(order, group.id))}
           {direct && <p className="text-sm text-secondary">Stocul scade la predare. Dacă bifezi „Trimisă”, cantitatea rămâne rezervată și după anularea predării.</p>}
           {preparedAlreadyDelivered && <p className="text-sm text-secondary">Cozonacii comenzilor deja predate intră la liber după expediere.</p>}
           {group.locationId !== 'lab' && preparedOrders.length > 0 && <details className="rounded-xl bg-primary/60 p-3">
@@ -377,6 +390,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
         {deficits.map(row => <p key={`${row.locationId}/${row.key}`}>{sites.find(site => site.id === row.locationId)?.name ?? row.locationId} · {row.name} · {Math.abs(row.quantity)} buc. peste stoc</p>)}
       </section>}
 
+      {children && <div id="cozonac-order-search" className={`${categoryCard} scroll-mt-4 space-y-3`}>{children}</div>}
       {!admin && <details id="cozonac-dispatch" hidden={!validRange} open={dispatchOpen} className={`${categoryCard} scroll-mt-4`} onToggle={event => {
         if (event.currentTarget === event.target) setDispatchOpen(event.currentTarget.open)
       }}>
@@ -477,14 +491,14 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
             }}>{label}</button>)}
         </div>
         <div role="group" aria-label="Grupare expediere" className="flex flex-wrap gap-2">
-          <button type="button" className={dispatchView === 'hours' ? primary : button}
-            aria-pressed={dispatchView === 'hours'} onClick={() => setDispatchView('hours')}>Pe ore</button>
           <button type="button" className={dispatchView === 'locations' ? primary : button}
             aria-pressed={dispatchView === 'locations'} onClick={() => setDispatchView('locations')}>Pe locații</button>
+          <button type="button" className={dispatchView === 'hours' ? primary : button}
+            aria-pressed={dispatchView === 'hours'} onClick={() => setDispatchView('hours')}>Pe ore</button>
         </div>
-        <p className="text-sm text-secondary/80">
+        {dispatchView === 'hours' && <p className="text-sm text-secondary/80">
           Pregătirea, expedierea și retragerea se fac pe loturi de cel mult {MAX_DISPATCH_ORDERS} de comenzi. Alege separat fiecare lot.
-        </p>
+        </p>}
         <div id="dispatch-days" role="tabpanel" aria-labelledby={`tab-${tab}`} className="space-y-3">
           {past && history.error && <p role="alert" className="text-red-900">{history.error}</p>}
           {past && !history.data && !history.error && <p role="status">Se încarcă zilele anterioare…</p>}
@@ -537,16 +551,10 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
                     {feedback(hour.id)}
                   </div>
                 }) : sites.map(site => (
-                  <section key={site.id} aria-label={site.name} className="space-y-2 rounded-xl border border-secondary/15 p-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="break-words font-bold text-secondary">{site.name}</h4>
-                      <DispatchSummaryActions selection={{ scope: 'location', day, locationId: site.id }} locationName={site.name} onPrinted={refresh} />
-                    </div>
-                    <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-secondary/80">{site.pending.length
-                      ? <><span>De trimis</span><CozonacItems items={sumItems(site.pending.flatMap(order => order.items))} /></>
-                      : 'Nicio expediere în așteptare'}</p>
-                    {site.shifts.map(({ group, label }) => renderGroup(group, label, true))}
-                  </section>
+                  <DispatchLocation key={site.id} site={site} hue={siteHues.get(site.id) ?? 210}
+                    summary={<DispatchSummaryActions selection={{ scope: 'location', day, locationId: site.id }} locationName={site.name} onPrinted={refresh} />}
+                    renderOrder={order => renderOrder(order)}
+                    renderBatches={() => site.shifts.map(({ group, label }) => renderGroup(group, label, true))} />
                 )))}
               </div>
             </section>
