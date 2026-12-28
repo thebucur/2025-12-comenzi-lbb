@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { openPdf, usePagedHistory } from './cozonacApi'
 import { cozonacHourLabel } from './schedule'
 import { button, primary, input, timestamp, dateLabel } from './adminStyles'
 import type { CozonacLocation } from './types'
+import SentReport from './SentReport'
 
 const documents = {
   'delivery-sheet': { label: 'Fișe de livrare', path: 'delivery', action: 'Descarcă fișa' },
@@ -38,13 +39,14 @@ function Archive({ admin, type, busy, download }: {
   </div>
 }
 
-export default function CozonacReports({ admin, from, to, sites }: { admin: boolean; from: string; to: string; sites: CozonacLocation[] }) {
-  const [printLocations, setPrintLocations] = useState<string[]>([])
-  const [printHours, setPrintHours] = useState<string[]>([])
+export default function CozonacReports({ admin, today, from, to, sites, locationId }: {
+  admin: boolean; today: string; from: string; to: string; sites: CozonacLocation[]; locationId: string
+}) {
+  const [selected, setSelected] = useState<string[]>()
+  const printLocations = useMemo(() => selected ?? (locationId ? [locationId] : []), [selected, locationId])
+  const [showSent, setShowSent] = useState(false)
   const [reportFrom, setReportFrom] = useState<string>()
   const [reportTo, setReportTo] = useState<string>()
-  const [includeOrders, setIncludeOrders] = useState(true)
-  const [includeTotals, setIncludeTotals] = useState(true)
   const summaryFrom = reportFrom ?? from
   const summaryTo = reportTo ?? to
   const invalidSummaryRange = Boolean(summaryFrom && summaryTo && summaryFrom > summaryTo)
@@ -59,6 +61,24 @@ export default function CozonacReports({ admin, from, to, sites }: { admin: bool
     finally { setBusy(false) }
   }
   return <>
+    <div>
+      <h3 className="text-lg font-bold">Sumar cozonaci</h3>
+      <p className="text-sm">Comenzi după data predării și marfă la liber după data expedierii. Protocol este inclus în comenzi.</p>
+    </div>
+    <details className="rounded-xl border border-secondary/15 bg-white p-3">
+      <summary className="cursor-pointer font-bold">Locații · {printLocations.length
+        ? sites.filter(site => printLocations.includes(site.id)).map(site => site.name).join(', ')
+        : 'Toate locațiile'}</summary>
+      <fieldset className="mt-2 grid gap-x-3 sm:grid-cols-2 lg:grid-cols-3">
+        <legend className="sr-only">Locații incluse în rapoarte</legend>
+        <button type="button" className="min-h-11 text-left font-semibold text-purple-900 underline"
+          disabled={!printLocations.length} onClick={() => setSelected([])}>Toate locațiile</button>
+        {sites.map(site => <label key={site.id} className="flex min-h-11 items-center gap-2">
+          <input type="checkbox" checked={printLocations.includes(site.id)} onChange={event => setSelected(event.target.checked
+            ? [...printLocations, site.id].sort() : printLocations.filter(id => id !== site.id))} />{site.name}
+        </label>)}
+      </fieldset>
+    </details>
     <fieldset className="grid gap-3 sm:grid-cols-2">
       <legend className="mb-2 text-sm font-bold">Perioada sumarului</legend>
       <label className="block min-w-0 text-sm font-semibold">De la
@@ -73,26 +93,14 @@ export default function CozonacReports({ admin, from, to, sites }: { admin: bool
     {invalidSummaryRange && <p role="alert" className="text-sm text-red-800">Data de început trebuie să fie înaintea datei de sfârșit.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="text-sm text-secondary">{summaryFrom ? dateLabel(summaryFrom) : 'Oricând'} – {summaryTo ? dateLabel(summaryTo) : 'oricând'}</p>
-      <button type="button" className={primary} disabled={busy || invalidSummaryRange || (!includeOrders && !includeTotals)}
+      <button type="button" className={primary} disabled={busy || invalidSummaryRange}
         onClick={() => void download('/cozonaci/reports/summary', {
-          from: summaryFrom, to: summaryTo, locationIds: printLocations, hours: printHours.map(hour => hour ? Number(hour) : null),
-          includeOrders, includeTotals,
+          from: summaryFrom, to: summaryTo, locationIds: printLocations, includeOrders: false, includeTotals: true,
         })}>Descarcă sumarul PDF</button>
     </div>
-    <details className="rounded-xl border border-secondary/15 p-3">
-      <summary className="cursor-pointer font-semibold">Filtre pentru sumar</summary>
-      <div className="mt-3 space-y-3">
-    <div className="grid gap-3 sm:grid-cols-2">
-      <fieldset className="rounded-xl border border-secondary/15 p-3 text-sm"><legend className="px-2 font-bold">Locații</legend>
-        {sites.map(site => <label key={site.id} className="flex gap-2 py-1"><input type="checkbox" checked={printLocations.includes(site.id)} onChange={event => setPrintLocations(event.target.checked ? [...printLocations, site.id] : printLocations.filter(id => id !== site.id))} />{site.name}</label>)}
-      </fieldset>
-      <fieldset className="rounded-xl border border-secondary/15 p-3 text-sm"><legend className="px-2 font-bold">Intervale</legend>
-        {[...Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0')), ''].map(hour => <label key={hour} className="flex gap-2 py-1"><input type="checkbox" checked={printHours.includes(hour)} onChange={event => setPrintHours(event.target.checked ? [...printHours, hour] : printHours.filter(value => value !== hour))} />{cozonacHourLabel(hour)}</label>)}
-      </fieldset>
-    </div>
-    <p className="text-sm text-secondary">Selecția goală include toate locațiile sau toate intervalele.</p>
-    <div className="flex flex-wrap gap-4 text-sm font-semibold"><label><input type="checkbox" checked={includeOrders} onChange={event => setIncludeOrders(event.target.checked)} /> Lista comenzilor</label><label><input type="checkbox" checked={includeTotals} onChange={event => setIncludeTotals(event.target.checked)} /> Totaluri pe sortiment</label></div>
-      </div>
+    <details className="rounded-xl border border-secondary/15 p-3" onToggle={event => setShowSent(event.currentTarget.open)}>
+      <summary className="cursor-pointer font-semibold">Expedieri efective din laborator</summary>
+      {showSent && <div className="mt-3"><SentReport admin={admin} today={today} locationIds={printLocations} /></div>}
     </details>
     {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     <div className="flex flex-wrap gap-2 border-t border-secondary/10 pt-3" role="group" aria-label="Tipul documentului">

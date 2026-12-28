@@ -4,6 +4,15 @@
  */
 
 const BUCHAREST_TIMEZONE = 'Europe/Bucharest'
+const bucharestHour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: BUCHAREST_TIMEZONE })
+
+// Resolve each boundary separately so a day can span 23 or 25 hours.
+export function bucharestMidnight(day: string, nextDay = false) {
+  const date = new Date(day)
+  if (nextDay) date.setUTCDate(date.getUTCDate() + 1)
+  date.setUTCHours(-Number(bucharestHour.format(date)))
+  return date
+}
 
 /**
  * Get today's date at start of day (00:00:00) in Bucharest timezone

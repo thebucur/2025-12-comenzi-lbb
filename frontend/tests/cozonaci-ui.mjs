@@ -49,7 +49,11 @@ async function dashboard(t, role, query = '', fixture = {}) {
     requests.push({ path: url.pathname, method: req.method(), params: url.searchParams, token: req.headers().authorization, body: req.postDataJSON() })
     const response = fixture.respond?.(requests.at(-1))
     if (response) return route.fulfill({ json: response })
-    if (url.pathname.endsWith('/dispatch-summary') || url.pathname.endsWith('/reports/delivery/preview')) {
+    if (url.pathname.endsWith('/reports/sent-summary') && req.postDataJSON().format !== 'pdf') {
+      return route.fulfill({ json: { ...req.postDataJSON(), version: 'v1', locations: [], rows: [], total: 0, protocol: 0 } })
+    }
+    if (url.pathname.endsWith('/dispatch-summary') || url.pathname.endsWith('/reports/delivery/preview') ||
+      url.pathname.endsWith('/reports/sent-summary') || url.pathname.endsWith('/reports/summary')) {
       return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF',
         headers: { 'x-report-version': 'preview-' + url.searchParams.get('scope'), 'access-control-expose-headers': 'X-Report-Version' } })
     }
@@ -105,6 +109,73 @@ async function dashboard(t, role, query = '', fixture = {}) {
   await page.locator(fixture.history ? '#istoric-cozonaci' : 'section:visible').first().waitFor()
   return { page, requests }
 }
+
+test('sent report shows protocol pieces per assortment, validates dates and exports only the displayed period', async t => {
+  const { page, requests } = await dashboard(t, 'LABORATORY', '', {
+    time: new Date('2026-12-23T09:00:00Z'), context: { viewport: { width: 360, height: 800 } },
+    respond: ({ path, body }) => {
+      if (path.endsWith('/reports/sent-summary') && !body.format && body.from !== body.to) {
+        const shop = { id: 'shop', name: 'NORD', total: 33, protocol: 7, rows: [
+          { key: 'ncsr', name: 'NCSR', total: 20, protocol: 7 },
+          { key: 'custom:large:mar', name: 'Cozonac cu mere și scorțișoară', total: 13, protocol: 0 },
+        ] }
+        const lab = { id: 'lab', name: 'LABORATOR · Curier', total: 6, protocol: 1, rows: [
+          { key: 'ncsr', name: 'NCSR', total: 6, protocol: 1 },
+        ] }
+        const selected = [shop, lab].filter(site => !body.locationIds.length || body.locationIds.includes(site.id))
+        const totals = selected.length === 1 ? selected[0] : {
+          total: 39, protocol: 8, rows: [{ ...shop.rows[0], total: 26, protocol: 8 }, shop.rows[1]],
+        }
+        return { ...body, ...totals, version: 'current', locations: selected }
+      }
+    },
+  })
+  await page.getByText('Filtre', { exact: true }).click()
+  await page.locator('#cozonac-schedule-filters select').selectOption('shop')
+  await page.getByText('Rapoarte', { exact: true }).click()
+  const reports = page.getByRole('region', { name: 'Rapoarte', exact: true })
+  await reports.getByText('Sumar cozonaci', { exact: true }).waitFor()
+  assert.doesNotMatch(await reports.innerText(), /Lista comenzilor|Intervale|Filtre pentru sumar/)
+  await reports.getByLabel('De la', { exact: true }).fill('2026-12-01')
+  await reports.getByLabel('Până la', { exact: true }).fill('2026-12-23')
+  const [summary] = await Promise.all([page.waitForEvent('download'), reports.getByText('Descarcă sumarul PDF').click()])
+  assert.equal(summary.suggestedFilename(), 'sumar-cozonaci.pdf')
+  assert.deepEqual(requests.find(req => req.path.endsWith('/reports/summary')).body, {
+    from: '2026-12-01', to: '2026-12-23', locationIds: ['shop'], includeOrders: false, includeTotals: true,
+  })
+  await reports.getByText('Expedieri efective din laborator').click()
+  const report = page.getByRole('region', { name: 'Cozonaci trimiși' })
+  await report.getByText('Nu sunt expedieri în perioada aleasă.').waitFor()
+  await report.getByText('Ultimele 7 zile').click()
+  await report.getByRole('table').waitFor()
+  assert.deepEqual(await report.locator('tbody td').allTextContents(), ['20', '7', '13', '0'])
+  assert.deepEqual(await report.locator('tfoot td').allTextContents(), ['33', '7'])
+  assert.doesNotMatch(await report.innerText(), /Client|Lista comenzilor/)
+  await reports.getByText('Locații · NORD').click()
+  await reports.getByRole('button', { name: 'Toate locațiile', exact: true }).click()
+  await report.getByRole('table', { name: 'Total general' }).waitFor()
+  assert.deepEqual(await report.locator('caption').allTextContents(), ['Total general', 'NORD', 'LABORATOR · Curier'])
+  assert.deepEqual(await report.locator('tfoot td').allTextContents(), ['39', '8', '33', '7', '6', '1'])
+  await reports.getByLabel('LABORATOR', { exact: true }).check()
+  await report.getByRole('table', { name: 'LABORATOR · Curier' }).waitFor()
+  assert.deepEqual(await report.locator('tbody td').allTextContents(), ['6', '1'])
+  await report.getByLabel('De la', { exact: true }).fill('2026-12-24')
+  await report.getByRole('alert').waitFor()
+  assert.equal(await report.getByRole('table').count(), 0)
+  await report.getByLabel('De la', { exact: true }).fill('2026-12-01')
+  const [file] = await Promise.all([page.waitForEvent('download'), report.getByText('Descarcă PDF').click()])
+  assert.equal(file.suggestedFilename(), 'cozonaci-trimisi-2026-12-01-2026-12-23.pdf')
+  const calls = requests.filter(req => req.path.endsWith('/reports/sent-summary'))
+  assert.equal(calls.every(req => req.token === 'Bearer normal-token'), true)
+  assert.deepEqual(calls.at(-1).body, { from: '2026-12-01', to: '2026-12-23', locationIds: ['lab'], version: 'current', format: 'pdf' })
+  await page.route('**/reports/sent-summary', route => route.request().postDataJSON().format === 'pdf'
+    ? route.fulfill({ status: 409, json: { error: 'Changed' } }) : route.fallback())
+  await report.getByText('Descarcă PDF').click()
+  await report.getByText(/Cantitățile s-au schimbat/).waitFor()
+  assert.equal(await report.getByRole('table').count(), 0)
+  await report.getByText('Actualizează raportul', { exact: true }).click()
+  await report.getByRole('table').waitFor()
+})
 
 test('daily selection, general total and production have independent periods and confirm each print', async t => {
   const { page, requests } = await dashboard(t, 'LABORATORY', '', { time: new Date('2026-12-19T10:00:00Z') })

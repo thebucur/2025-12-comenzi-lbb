@@ -418,7 +418,7 @@ export default function CozonacAdminPanel({ admin, data, refresh: refreshDashboa
         <summary className={categoryHeading}><h2 className="inline">Rapoarte</h2></summary>
         <div className={`${categoryBody} space-y-4`} tabIndex={0} role="region" aria-label="Rapoarte">
           {validRange && reportsOpen && <Suspense fallback={<p role="status">Se încarcă rapoartele…</p>}>
-            <CozonacReports admin={admin} from={from} to={to} sites={sites} />
+            <CozonacReports admin={admin} today={today} from={from} to={to} sites={sites} locationId={locationId} />
           </Suspense>}
         </div>
       </details>

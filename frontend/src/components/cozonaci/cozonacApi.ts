@@ -167,14 +167,14 @@ export function useStockRequest() {
   return { save, pending }
 }
 
-export async function openPdf(path: string, admin: boolean, payload?: object) {
+export async function openPdf(path: string, admin: boolean, payload?: object, downloadName?: string) {
   const config = { ...orderEditAuthorization(admin), responseType: 'blob' as const }
   const { data } = payload ? await api.post<Blob>(path, payload, config) : await api.get<Blob>(path, config)
   const url = URL.createObjectURL(data)
   const key = path.split('/').at(-1)?.slice(0, 8)
   const filename = path.includes('summary') ? 'sumar-cozonaci.pdf'
     : path.includes('/hour/') ? `raport-interval-cozonaci-${key}.pdf` : `fisa-livrare-${key}.pdf`
-  downloadPdf(url, filename)
+  downloadPdf(url, downloadName ?? filename)
   window.setTimeout(() => URL.revokeObjectURL(url), 120_000)
 }
 

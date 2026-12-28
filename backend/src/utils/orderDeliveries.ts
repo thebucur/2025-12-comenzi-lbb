@@ -1,17 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { CozonacInputError, getOrdinaryDeliveries, parsePickupDay } from './cozonacOrders'
-import { getBucharestTodayString } from './date'
-
-const bucharestHour = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Bucharest' })
-
-// Date-only cake exceptions are stored as YYYY-MM-DD. Root timestamps use Bucharest day boundaries.
-function midnight(day: string, nextDay = false) {
-  const date = new Date(day)
-  if (nextDay) date.setUTCDate(date.getUTCDate() + 1)
-  date.setUTCHours(-Number(bucharestHour.format(date)))
-  return date
-}
+import { bucharestMidnight as midnight, getBucharestTodayString } from './date'
 
 export function deliveryWhere(start?: unknown, end?: unknown, location?: unknown): Prisma.OrderWhereInput {
   const from = start === undefined ? undefined : parsePickupDay(start)

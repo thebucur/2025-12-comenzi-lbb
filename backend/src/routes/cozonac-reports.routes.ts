@@ -5,10 +5,10 @@ import { Router, type Response } from 'express'
 import PDFDocument from 'pdfkit'
 import prisma from '../lib/prisma'
 import { requireLaboratory, requireOperationsView } from '../middleware/order-edit-session'
-import { COZONAC_LAB, CozonacInputError, parseCozonacItems, reportDestination } from '../utils/cozonacOrders'
+import { COZONAC_LAB, CozonacInputError, parseCozonacItems, reportDestination, type CozonacItem as Item } from '../utils/cozonacOrders'
 import { pendingFreeShipments } from '../utils/cozonacBootstrap'
+import { loadSentReport, periodSummary } from '../services/cozonacSentReport'
 
-type Item = { key: string; name: string; size: string; quantity: number }
 type Pdf = InstanceType<typeof PDFDocument>
 type ReportPdf = { doc: Pdf; regular: string; bold: string; text: (value: string) => string }
 type ReportOrder = {
@@ -483,6 +483,91 @@ router.get('/reports/hour/:id', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
+type SummaryRow = { name: string; total: number; protocol: number; free?: number }
+
+function renderAssortments(pdf: ReportPdf, groups: (SummaryRow & { rows: SummaryRow[] })[], startPage: () => void, separateFree: boolean) {
+  const { doc, text, bold } = pdf
+  const { margins, width, height } = doc.page
+  const left = margins.left
+  const right = width - margins.right
+  const freeX = right - (separateFree ? 76 : 0)
+  const protocolX = freeX - 135
+  const totalX = protocolX - (separateFree ? 82 : 115)
+  const nameWidth = totalX - left - 18
+  function rowHeight(name: string, size: number) {
+    return doc.font(bold).fontSize(size).heightOfString(text(name), { width: nameWidth }) + 18
+  }
+  function row(item?: SummaryRow, subtotal = false) {
+    const header = !item
+    const name = item?.name ?? 'Sortiment'
+    const label = text(name)
+    const h = rowHeight(name, header ? 12 : 14)
+    const y = doc.y
+    doc.rect(left, y, right - left, h).fill(header ? '#263F78' : subtotal ? '#E6EDFF' : '#FFFFFF')
+    doc.rect(protocolX, y, freeX - protocolX, h).fill(header ? '#803B08' : subtotal ? '#FFE09B' : '#FFF6E0')
+    doc.fillColor(header ? '#FFFFFF' : ink).text(label, left + 9, y + 9, { width: nameWidth })
+    const total = separateFree ? 'Comenzi' : 'Total trimis'
+    doc.text(item ? String(item.total) : total, totalX, y + 9, { width: protocolX - totalX - 10, align: 'right' })
+    if (separateFree) doc.text(item ? String(item.free) : 'La liber', freeX, y + 9, { width: right - freeX - 10, align: 'right' })
+    doc.fillColor(header ? '#FFFFFF' : '#713208').text(item ? String(item.protocol) : 'Din care Protocol', protocolX, y + 9,
+      { width: freeX - protocolX - 10, align: 'right' })
+    doc.moveTo(left, y + h).lineTo(right, y + h).lineWidth(0.5).stroke('#D5DDED')
+    doc.x = left
+    doc.y = y + h
+  }
+  startPage()
+  for (const group of groups) {
+    const headingHeight = rowHeight('Sortiment', 12) + rowHeight(group.name, 14)
+    const heading = () => {
+      row()
+      row(group, true)
+    }
+    if (doc.y + headingHeight + rowHeight(group.rows[0]?.name ?? '', 14) > height - margins.bottom) {
+      doc.addPage()
+      startPage()
+    }
+    heading()
+    for (const item of group.rows) {
+      if (doc.y + rowHeight(item.name, 14) > height - margins.bottom) {
+        doc.addPage()
+        startPage()
+        heading()
+      }
+      row(item)
+    }
+    doc.y += 14
+  }
+}
+
+function reportPeriod(from?: string, to?: string) {
+  if (!from && !to) return 'Toată perioada'
+  if (!from) return 'Până la ' + displayDay(to!)
+  if (!to) return 'De la ' + displayDay(from)
+  return from === to ? displayDay(from) : displayDay(from) + ' – ' + displayDay(to)
+}
+
+router.post('/reports/sent-summary', async (req, res, next) => {
+  try {
+    const { from, to, locationIds = [], format = 'json', version } = req.body ?? {}
+    if (!isReportDay(from) || !isReportDay(to) || from > to || !['json', 'pdf'].includes(format) ||
+      !Array.isArray(locationIds) || locationIds.length > 200 || !locationIds.every(isReportId)) {
+      return res.status(400).json({ error: 'Verifică perioada, locațiile și formatul raportului.' })
+    }
+    const ids = [...new Set<string>(locationIds)].sort()
+    const report = await prisma.$transaction(tx => loadSentReport(tx, from, to, ids), { isolationLevel: 'RepeatableRead' })
+    res.set('Cache-Control', 'private, no-store')
+    if (format === 'json') return res.json(report)
+    if (version !== undefined && version !== report.version) {
+      return res.status(409).json({ error: 'Cantitățile s-au schimbat. Actualizează raportul.' })
+    }
+    const groups = report.locations.length === 1 ? report.locations : [{ ...report, name: 'Total general' }, ...report.locations]
+    renderPdf(res, `cozonaci-trimisi-${from}-${to}.pdf`, pdf => renderAssortments(pdf, groups, () => {
+      title(pdf, 'Cozonaci trimiși', reportPeriod(from, to) + '  ·  Data expedierii din laborator')
+      line(pdf, 'Include marfa la liber. Cantitățile sunt exprimate în bucăți.', false, 11)
+    }, false))
+  } catch (error) { next(error) }
+})
+
 router.post('/reports/summary', async (req, res, next) => {
   try {
     const { orderIds, from, to, locationIds = [], hours = [] } = req.body ?? {}
@@ -521,24 +606,7 @@ router.post('/reports/summary', async (req, res, next) => {
     if (selected && rows.length !== orderIds.length) {
       return res.status(404).json({ error: 'Cel puțin o comandă selectată nu a fost găsită.' })
     }
-    const now = new Date()
-    const today = dayKey.format(now)
-    const rank = (value: string) => value === today ? 0 : value > today ? 1 : 2
-    const byDay = (a: string, b: string) => rank(a) - rank(b) || (a < today ? b.localeCompare(a) : a.localeCompare(b))
     const orders = rows.filter(order => selected || !hours.length || hours.includes(reportHour(order.pickupTime)))
-      .sort((a, b) => byDay(a.pickupDay, b.pickupDay)
-        || (reportHour(a.pickupTime) ?? 24) - (reportHour(b.pickupTime) ?? 24)
-        || a.locationName.localeCompare(b.locationName, 'ro')
-        || a.pickupTime.localeCompare(b.pickupTime) || a.number - b.number)
-    const groups = new Map<string, { day: string; label: string; orders: typeof orders }>()
-    for (const order of orders) {
-      const hour = reportHour(order.pickupTime)
-      const interval = hour === null ? 'Fără oră' : hourInterval(hour)
-      const key = JSON.stringify([order.pickupDay, hour, order.locationId, order.method])
-      const group = groups.get(key) ?? { day: order.pickupDay, label: `${interval}  •  ${reportDestination(order)}`, orders: [] }
-      group.orders.push(order)
-      groups.set(key, group)
-    }
     const shipmentIds = [...new Set(orders.flatMap(order => order.dispatchId ? [order.dispatchId] : []))]
     const shipments = selected && !shipmentIds.length ? [] : await prisma.cozonacDispatch.findMany({
       where: {
@@ -551,7 +619,7 @@ router.post('/reports/summary', async (req, res, next) => {
           } }),
         }),
       },
-      select: { id: true, locationName: true, createdAt: true, snapshot: true, freeCancelledAt: true },
+      select: { id: true, locationId: true, locationName: true, createdAt: true, snapshot: true, freeCancelledAt: true },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     })
     const freeShipments = shipments.flatMap(shipment => {
@@ -563,6 +631,42 @@ router.post('/reports/summary', async (req, res, next) => {
       const items = totals([...(shipment.freeCancelledAt ? [] : snapshot.freeItems), ...replenished])
       return items.length ? [{ ...shipment, items, replenished: countItems(replenished) }] : []
     })
+    if (!selected) {
+      const summary = periodSummary(orders, freeShipments)
+      const period = reportPeriod(from, to)
+      const count = orders.length + (orders.length === 1 ? ' comandă' : ' comenzi')
+      return renderPdf(res, 'sumar-cozonaci.pdf', pdf => {
+        renderAssortments(pdf, summary.groups, () => {
+          title(pdf, 'Sumar cozonaci', period + '  ·  ' + count)
+          box(pdf, 'Total comenzi  •  ' + summary.total + (summary.total === 1 ? ' cozonac' : ' cozonaci'), summaryStyle,
+            summary.large + ' mari / ' + (summary.total - summary.large) + ' mici')
+          box(pdf, 'Din care Protocol  •  ' + summary.protocol + ' buc.',
+            { fill: '#FFF6E0', stroke: '#F6D48C', heading: '#713208', size: 16 })
+          box(pdf, 'Trimise la liber  •  ' + summary.free + ' buc.', summaryStyle)
+          pdf.doc.y += 6
+        }, true)
+        if (!summary.groups.length) line(pdf, 'Nu există comenzi sau expedieri pentru filtrele alese.')
+      })
+    }
+
+    // Only explicit order selections use the individual order layout.
+    const now = new Date()
+    const today = dayKey.format(now)
+    const rank = (value: string) => value === today ? 0 : value > today ? 1 : 2
+    const byDay = (a: string, b: string) => rank(a) - rank(b) || (a < today ? b.localeCompare(a) : a.localeCompare(b))
+    orders.sort((a, b) => byDay(a.pickupDay, b.pickupDay)
+        || (reportHour(a.pickupTime) ?? 24) - (reportHour(b.pickupTime) ?? 24)
+        || a.locationName.localeCompare(b.locationName, 'ro')
+        || a.pickupTime.localeCompare(b.pickupTime) || a.number - b.number)
+    const groups = new Map<string, { day: string; label: string; orders: typeof orders }>()
+    for (const order of orders) {
+      const hour = reportHour(order.pickupTime)
+      const interval = hour === null ? 'Fără oră' : hourInterval(hour)
+      const key = JSON.stringify([order.pickupDay, hour, order.locationId, order.method])
+      const group = groups.get(key) ?? { day: order.pickupDay, label: `${interval}  •  ${reportDestination(order)}`, orders: [] }
+      group.orders.push(order)
+      groups.set(key, group)
+    }
     renderPdf(res, 'sumar-cozonaci.pdf', pdf => {
       title(pdf, 'Sumar cozonaci', `${orders.length} ${orders.length === 1 ? 'comandă' : 'comenzi'} / ${niceTimestamp.format(now)}`)
       const all = totals(orders.flatMap(order => order.items as unknown as Item[]))

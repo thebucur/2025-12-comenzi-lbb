@@ -7,6 +7,18 @@ const catalogOrder = new Map(COZONAC_CATALOG.map(({ key }, i) => [key, i]))
 const byName = new Intl.Collator('ro', { numeric: true })
 const rank = (item: CozonacItem) => catalogOrder.get(item.key) ?? COZONAC_CATALOG.length
 
+export function reportItems<T extends CozonacItem>(items: Map<string, T>) {
+  const rows = [...items.values()].sort((a, b) => rank(a) - rank(b) || byName.compare(a.name, b.name) || a.key.localeCompare(b.key))
+  // Two manual assortments can have the same name but different sizes.
+  return rows.map(item => {
+    const otherSize = item.size === 'large' ? 'small' : 'large'
+    if (item.key.startsWith('custom:') && items.has(item.key.replace(/^custom:(large|small):/, 'custom:' + otherSize + ':'))) {
+      return { ...item, name: item.name + (item.size === 'large' ? ' (mare)' : ' (mic)') }
+    }
+    return item
+  })
+}
+
 function selection({ scope, hour, locationId }: Record<string, unknown>): Selection {
   if (scope === 'day' && hour === undefined && locationId === undefined) return { scope }
   if (scope === 'hour' && locationId === undefined && typeof hour === 'string' && /^(?:[01]\d|2[0-3]|none)$/.test(hour)) {
@@ -53,14 +65,7 @@ export async function loadDispatchSummary(db: Pick<Prisma.TransactionClient, 'co
     hours.set(hour, rows)
   }
   const groups = [...hours].sort(([a], [b]) => (a || '24').localeCompare(b || '24')).map(([hour, items]) => {
-    const rows = [...items.values()].sort((a, b) => rank(a) - rank(b) || byName.compare(a.name, b.name))
-    // Two manual assortments can have the same name but different sizes.
-    for (const item of rows) {
-      const otherSize = item.size === 'large' ? 'small' : 'large'
-      if (item.key.startsWith('custom:') && items.has(item.key.replace(/^custom:(large|small):/, 'custom:' + otherSize + ':'))) {
-        item.name += item.size === 'large' ? ' (mare)' : ' (mic)'
-      }
-    }
+    const rows = reportItems(items)
     return { label: interval(hour), rows, total: rows.reduce((sum, item) => sum + item.quantity, 0) }
   })
   const location = filter.scope === 'location' ? orders[0].locationName : undefined
